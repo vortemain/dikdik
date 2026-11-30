@@ -78,6 +78,7 @@ CLARIFY_NOTE = ("ASK WHEN IT MATTERS: If the request is ambiguous in a way that 
                 "code that reads it from the environment.\n\n")
 LET_GO_GRACE = 2.0  # seconds a finished task's worker may still take to release; its deletion waits this long
 STOP_GRACE = 10.0   # seconds a running task gets to stop before its deletion reports back instead of deleting
+QUIET_READ_SECONDS = 20.0  # an output read without wait_seconds waits this long for something new to print
 POLICIES = {"never", "risky", "ask", "always"}
 NEW_PROJECT_FILES = re.compile(r"(?i)(readme|licen[cs]e|copying)(\.[a-z]+)?|\.git(ignore|attributes)|\.editorconfig")
 HOSTED_CONTEXT_LIMIT = 320 * 1024  # working context bytes for hosted models (~80K tokens)
@@ -1732,8 +1733,11 @@ class Engine:
         if not isinstance(shell_id, str) or not shell_id:
             raise ValueError("id is required: the background_id a command returned")
         if action == "output":
-            wait = arguments.get("wait_seconds", 0)
-            result = self.background.read(shell_id, owner=task, wait=wait if isinstance(wait, (int, float)) else 0)
+            wait = arguments.get("wait_seconds")
+            if isinstance(wait, (int, float)):
+                result = self.background.read(shell_id, owner=task, wait=wait)
+            else:
+                result = self.background.read(shell_id, owner=task, quiet=QUIET_READ_SECONDS)
         elif action == "input":
             text = arguments.get("text")
             if not isinstance(text, str) or not text:

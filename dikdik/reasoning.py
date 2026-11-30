@@ -163,7 +163,8 @@ class StuckDetector:
     3 turns of text with no action, and two actions alternating over 6 steps. Each pattern is
     nudged the first time; seen again two or more steps later, the run stops and asks. Separately,
     identical consecutive actions get a soft warning at 3 and stop-and-ask at 5. Signatures are
-    the tool name plus its arguments as JSON with sorted keys."""
+    the tool name plus its arguments as JSON with sorted keys; reading a running command that
+    printed something new also signs its output, so watching a long build is not a repeat."""
 
     def __init__(self):
         self.steps: list[tuple[str, str, bool]] = []
@@ -171,7 +172,10 @@ class StuckDetector:
         self.nudged: dict[str, int] = {}
 
     def action(self, name: str, arguments: dict, result, failed: bool) -> tuple[str, str] | None:
-        return self._judge((_digest([name, arguments]), _digest(result), bool(failed)))
+        progressing = (not failed and isinstance(result, dict) and result.get("status") == "running"
+                       and str(result.get("output") or "").strip())
+        signature = [name, arguments, result] if progressing else [name, arguments]
+        return self._judge((_digest(signature), _digest(result), bool(failed)))
 
     def monologue(self, text: str) -> tuple[str, str] | None:
         return self._judge(("monologue", _digest(text.strip()), False))

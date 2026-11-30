@@ -799,15 +799,20 @@ class BackgroundShells:
                     "status": status, "exit_code": entry.get("exit_code"), "pid": entry["pid"],
                     "output": entry["text"], "started": entry["started"]}
 
-    def read(self, shell_id: str, *, owner: str, wait: float = 0) -> dict | None:
-        """Output the owner has not read yet; with ``wait``, after up to that many seconds for the command to end."""
+    def read(self, shell_id: str, *, owner: str, wait: float = 0, quiet: float = 0) -> dict | None:
+        """Output the owner has not read yet; with ``wait``, after up to that many seconds for the command to end;
+        with ``quiet``, when nothing new has been printed, after up to that many seconds for new output or the end."""
         deadline = time.monotonic() + max(0.0, min(float(wait), 30.0))
+        quiet_deadline = time.monotonic() + max(0.0, min(float(quiet), 30.0))
         with self._changed:
             entry = self._shells.get(shell_id)
             if not entry or entry["owner"] != owner:
                 return None
             while entry["status"] == "running" and time.monotonic() < deadline:
                 self._changed.wait(max(0.0, deadline - time.monotonic()))
+            while (entry["status"] == "running" and entry["dropped"] + len(entry["text"]) <= entry["seen"]
+                   and time.monotonic() < quiet_deadline):
+                self._changed.wait(max(0.0, quiet_deadline - time.monotonic()))
             start = max(entry["seen"], entry["dropped"])
             missed = start - entry["seen"]
             text = entry["text"][start - entry["dropped"]:]

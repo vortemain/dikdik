@@ -160,6 +160,19 @@ class StuckTests(unittest.TestCase):
         detector = StuckDetector()
         self.assertEqual([detector.monologue("thinking") for _ in range(3)][-1], ("nudge", "monologue"))
 
+    def test_watching_a_running_command_that_keeps_printing_is_not_a_loop(self):
+        detector = StuckDetector()
+        poll = {"action": "output", "id": "build"}
+        levels = [detector.action("command_process", poll, {"status": "running", "output": f"Compiling crate{i}\n"}, False)
+                  for i in range(12)]
+        self.assertEqual([level for level in levels if level], [])
+
+    def test_a_running_command_that_stays_silent_still_counts_as_repeating(self):
+        detector = StuckDetector()
+        poll = {"action": "output", "id": "build"}
+        levels = [detector.action("command_process", poll, {"status": "running", "output": ""}, False) for _ in range(5)]
+        self.assertEqual(levels[-1], ("stop", "repeat"))
+
     def test_different_work_is_never_stuck(self):
         detector = StuckDetector()
         self.assertFalse([level for i in range(20) if (level := detector.action("read", {"path": f"f{i}"}, {"t": i}, False))])
