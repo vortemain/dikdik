@@ -170,8 +170,10 @@ Update this table (and section 1 if behaviour changed) at the end of every phase
 - The owner rejected phase 14's model-access exclusion. `inventory()` is now an
   initial cache, not the scope of Agent/Plan filesystem access. Files exceeding
   256KB, the 8MB cache budget or 1000 cached files remain discoverable via
-  `WorkspaceFiles`; `large_files` metadata includes files deferred for any of
-  those reasons. Root discovery still has 10,000-entry / depth-40 guards.
+  `WorkspaceFiles`. The explorer listing (`workspace_metadata`) comes from
+  directory entries alone and reads no file; its `large_files` are the files
+  over 256KB. Root discovery has no entry limit, so a project of any size opens;
+  folders nested more than 40 deep, or unreadable, are skipped.
 - `workspace_files.py` streams reads/searches without loading a whole minified
   line. `read_file` accepts `start_line`, `start_column`, `max_lines`, `max_chars`
   and supplies explicit continuation positions. `search_text` returns line and

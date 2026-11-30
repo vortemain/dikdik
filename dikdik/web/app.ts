@@ -2912,7 +2912,11 @@ function twoPanes(...loaders: (() => Promise<void>)[]): () => Promise<void> {
 let refreshPanels: Record<string, () => Promise<void>> = {};
 
 async function connect(): Promise<void> {
-  await Promise.all([project(), loadHistory()]);
+  // The project's file list fills in when it arrives: a large project must not hold the workspace back.
+  void project().catch(error => {
+    if (!(error instanceof RequestError && error.status === 401)) message(error instanceof Error ? error.message : String(error), true);
+  });
+  await loadHistory();
   void refreshSsh();
   void loadModel().catch(() => undefined);
   void loadAgents().catch(() => undefined);

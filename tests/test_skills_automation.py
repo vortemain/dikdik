@@ -100,6 +100,14 @@ class SkillTests(unittest.TestCase, Harness):
         fresh = SkillIndex(self.store, self.data / "skills", self.root / ".dikdik" / "skills")
         self.assertTrue(fresh.find("gamma")["enabled"])
 
+    def test_bundled_skills_are_seeded_once_per_data_folder_not_per_project_switch(self):
+        from unittest.mock import patch
+        with patch("dikdik.skills._seed_bundled_skills") as seed:
+            installed = self.data / "seeded-once"
+            SkillIndex(self.store, self.data / "skills", self.root / ".dikdik" / "skills", installed)
+            SkillIndex(self.store, self.data / "skills", self.root / "other" / ".dikdik" / "skills", installed)
+        self.assertEqual(seed.call_count, 1)
+
     def test_traversal_ids_rejected(self):
         (self.data / "skills" / "x.md").write_bytes(b"x")
         index = self.index()

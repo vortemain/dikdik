@@ -14,6 +14,7 @@ idempotently in their own modules.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -115,6 +116,9 @@ def ensure(path: Path, module: str, steps: list[Migration]) -> dict:
     if numbers != list(range(1, len(numbers) + 1)):
         raise ValueError("Migrations must be numbered 1, 2, 3, ... without gaps")
     latest = numbers[-1]
+    key = _file_key(path, module)
+    if key is not None and _ENSURED.get(key) == latest:
+        return {"module": module, "from": latest, "to": latest, "applied": [], "backup": None}
     db = sqlite3.connect(path, timeout=30, isolation_level=None)
     try:
         db.execute("PRAGMA busy_timeout=30000")
@@ -148,10 +152,27 @@ def ensure(path: Path, module: str, steps: list[Migration]) -> dict:
                 db.execute("ROLLBACK")
                 raise
             applied.append(name)
+        key = _file_key(path, module)
+        if key is not None:
+            _ENSURED[key] = latest
         return {"module": module, "from": current, "to": max(current, latest), "applied": applied,
                 "backup": str(backup) if backup else None}
     finally:
         db.close()
+
+
+# Modules brought to their version in this process, by database file. Every Engine checks them,
+# so a project switch would otherwise reopen the database a dozen times.
+_ENSURED: dict[tuple, int] = {}
+
+
+def _file_key(path: Path, module: str) -> tuple | None:
+    """The database file's identity, so a file replaced at the same path is checked again."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    return (os.path.abspath(path), info.st_dev, info.st_ino, module) if info.st_ino else None
 
 
 def module_versions(path: Path) -> dict[str, int]:

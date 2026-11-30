@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from unittest.mock import patch, Mock
@@ -80,6 +81,57 @@ class RepositoryTests(unittest.TestCase):
         files = WorkspaceFiles(self.root)
         outside_cache = next(path for path in files.paths() if path not in cached)
         self.assertEqual(files.read(outside_cache, cached)['lines'], ['content'])
+
+    def test_a_project_of_any_size_opens_and_lists_every_file(self):
+        for folder in range(11):
+            target = self.root / f"pkg{folder}"
+            target.mkdir()
+            for index in range(1000):
+                (target / f"m{index}.py").write_bytes(b"x = 1\n")
+        data = workspace_metadata(self.root)
+        self.assertEqual(len(data["files"]) + len(data["large_files"]), 11000)
+        self.assertEqual(len(inventory(self.root)), 1000)
+
+    def test_listing_the_project_does_not_open_its_files(self):
+        self.write("app.py", "x = 1")
+        self.write("pkg/test_app.py", "assert True")
+        self.write("big.svg", "x" * 256001)
+        with patch("builtins.open", side_effect=AssertionError("file opened")), \
+                patch.object(Path, "open", side_effect=AssertionError("file opened")):
+            data = workspace_metadata(self.root)
+        self.assertEqual([(entry["path"], entry["bytes"]) for entry in data["files"]], [("app.py", 5), ("pkg/test_app.py", 11)])
+        self.assertEqual([entry["path"] for entry in data["large_files"]], ["big.svg"])
+        self.assertEqual(data["python_tests"], ["pkg/test_app.py"])
+
+    def age(self, name, seconds=3600):
+        old = (self.root / name).stat().st_mtime - seconds
+        os.utime(self.root / name, (old, old))
+
+    def test_a_repeated_snapshot_reads_only_files_that_changed(self):
+        for name in ("a.py", "b.py", "pkg/c.py"):
+            self.write(name, f"{name} = 1")
+            self.age(name)
+        self.assertEqual(inventory(self.root)["b.py"], "b.py = 1")
+        with patch("builtins.open", side_effect=AssertionError("unchanged file reread")):
+            self.assertEqual(inventory(self.root), {"a.py": "a.py = 1", "b.py": "b.py = 1", "pkg/c.py": "pkg/c.py = 1"})
+        self.write("b.py", "b.py = 22")
+        self.assertEqual(inventory(self.root)["b.py"], "b.py = 22")
+        (self.root / "a.py").unlink()
+        self.assertNotIn("a.py", inventory(self.root))
+
+    def test_a_same_size_rewrite_within_the_clock_tick_is_still_seen(self):
+        self.write("a.py", "x = 1")
+        stamp = (self.root / "a.py").stat().st_mtime_ns
+        self.assertEqual(inventory(self.root)["a.py"], "x = 1")
+        self.write("a.py", "x = 2")
+        os.utime(self.root / "a.py", ns=(stamp, stamp))  # same size and the same timestamp as the cached read
+        self.assertEqual(inventory(self.root)["a.py"], "x = 2")
+
+    def test_deeply_nested_folders_are_skipped_instead_of_refusing_the_project(self):
+        self.write("app.py", "x = 1")
+        self.write("/".join(f"d{level}" for level in range(45)) + "/deep.py", "x = 2")
+        self.assertEqual(list(inventory(self.root)), ["app.py"])
+        self.assertEqual([entry["path"] for entry in workspace_metadata(self.root)["files"]], ["app.py"])
 
     def test_languages_and_extensionless_build_files_are_visible_and_creatable(self):
         from dikdik.repository import can_create_file

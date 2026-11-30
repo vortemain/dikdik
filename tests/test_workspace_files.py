@@ -56,6 +56,20 @@ class WorkspaceFileTests(unittest.TestCase):
         self.assertFalse(following['truncated'])
         self.assertEqual(self.workspace.search({self.path: 'changed'}, 'needle')['matches'], [])
 
+    def test_search_checks_the_path_policy_only_for_files_that_match(self):
+        from unittest.mock import patch
+        for index in range(300):
+            (self.root / f'src/m{index}.ts').parent.mkdir(exist_ok=True)
+            (self.root / f'src/m{index}.ts').write_text(f'export const v{index} = {index};\r\n' + ('const needle = 1;\n' if index == 7 else ''))
+        self.workspace.paths()
+        with patch.object(WorkspaceFiles, 'target', autospec=True, side_effect=WorkspaceFiles.target) as target:
+            found = self.workspace.search({}, 'needle')
+        self.assertEqual([(m['path'], m['line'], m['column']) for m in found['matches']], [('src/m7.ts', 2, 7)])
+        self.assertFalse(found['truncated'])
+        self.assertLessEqual(target.call_count, 2)  # the large asset streams; only the matching file is checked
+        (self.root / '.gitignore').write_text('src/m7.ts\n')
+        self.assertEqual(self.workspace.search({}, 'needle')['matches'], [])  # an ignore added after the listing still applies
+
     def test_read_pages_preserve_line_positions_and_candidate_changes(self):
         page = self.workspace.read(self.path, {self.path: 'first\nsecond\nthird\n'}, max_lines=1)
         self.assertEqual(page['lines'], ['first'])
