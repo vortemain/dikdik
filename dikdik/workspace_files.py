@@ -5,7 +5,7 @@ import json
 import time
 from pathlib import Path, PurePosixPath
 
-from .repository import EXCLUDED, SECRET, _ignore_rules, _ignored, is_text_file, workspace_metadata
+from .repository import EXCLUDED, SECRET, _ignore_rules, _ignored, cached_text, is_text_file, may_contain, workspace_metadata
 
 WORKING_LIMITS = {"max_file_bytes": 64_000_000, "max_total_bytes": 64_000_000, "max_files": 10000}
 PATHS_TTL = 15  # seconds a listing is reused, so files someone else adds still appear soon
@@ -181,7 +181,17 @@ class WorkspaceFiles:
             if path and name != path and not name.startswith(path.rstrip("/") + "/"):
                 continue
             try:
-                source = io.StringIO(candidate[name]) if name in candidate else self.target(name).open("r", encoding="utf-8", newline="")
+                if name in candidate:
+                    source = io.StringIO(candidate[name])
+                else:
+                    # Most files do not contain the query: test the cached text first, and walk the full path
+                    # policy (every ancestor's ignores) only for a file whose text would be reported.
+                    full = str(self.root / name)
+                    text = cached_text(full)
+                    if (text is not None and query not in text) or (text is None and not may_contain(full, query)):
+                        continue
+                    target = self.target(name)
+                    source = io.StringIO(text, newline="") if text is not None else target.open("r", encoding="utf-8", newline="")
                 with source:
                     number, column, carry, last = 1, 1, "", -1
                     while True:

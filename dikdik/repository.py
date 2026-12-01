@@ -3,9 +3,12 @@
 import ast
 import codecs
 import fnmatch
+import functools
 import hashlib
 import os
 import re
+import stat
+import time
 import unicodedata
 from pathlib import Path, PurePosixPath
 
@@ -83,8 +86,27 @@ def _ignore_rules(directory: Path, root: Path, inherited: list[tuple[str, str]])
     return rules
 
 
+SECRET_NAME = re.compile("|".join(f"(?:{fnmatch.translate(pattern)})" for pattern in SECRET), re.IGNORECASE).match
+
+
+@functools.lru_cache(maxsize=256)
+def _rule_groups(rules: tuple[tuple[str, str], ...]) -> tuple:
+    """Each folder's ignore patterns as one compiled fnmatch.fnmatch rule, case-insensitive where the
+    platform's paths are; a large .gitignore otherwise costs a match per pattern per path."""
+    patterns: dict[str, list[str]] = {}
+    for base, pattern in rules:
+        patterns.setdefault(base, []).append(f"(?:{fnmatch.translate(pattern)})")
+    flags = re.IGNORECASE if os.name == "nt" else 0
+    return tuple((base, re.compile("|".join(group), flags).match) for base, group in patterns.items())
+
+
 def _ignored(relative: str, rules: list[tuple[str, str]]) -> bool:
-    return any(relative.startswith(base) and (fnmatch.fnmatch(relative[len(base):], pattern) or any(fnmatch.fnmatch(part, pattern) for part in relative[len(base):].split("/"))) for base, pattern in rules)
+    for base, match in _rule_groups(tuple(rules)):
+        if relative.startswith(base):
+            rest = relative[len(base):]
+            if match(rest) or any(match(part) for part in rest.split("/")):
+                return True
+    return False
 
 
 def _new_path(value: str) -> PurePosixPath:
@@ -195,59 +217,134 @@ def _inventory_rust(root: Path) -> dict[str, str]:
     return dict(sorted(files.items()))
 
 
-def _inventory_python(root: Path, large_files: list[dict] | None = None) -> dict[str, str]:
-    files: dict[str, str] = {}
-    total = 0
-    visited = 0
+IGNORE_FILES = frozenset({".gitignore", ".dikdikignore"})
+UNSAFE_NAME = re.compile(r"[\x00-\x1f\\:]").search
 
-    def walk(directory: Path, inherited: list[tuple[str, str]], depth: int = 0) -> None:
-        nonlocal total, visited
+
+def _text_name(name: str) -> bool:
+    """is_text_file for a bare file name, without building a path object per file."""
+    lower = name.lower()
+    dot = lower.rfind(".")
+    suffix = lower[dot:] if 0 < dot < len(lower) - 1 else ""
+    return suffix in TEXT or lower in TEXT_NAMES or lower.startswith(("dockerfile.", "containerfile."))
+
+
+def _text_entries(root: Path):
+    """Every visible text file under root as (relative path, directory entry), whatever the project's
+    size: ignored, hidden, credential-like and linked paths are left out, and so are folders nested
+    more than 40 deep or that cannot be read."""
+    def walk(directory: str, base: str, inherited: list[tuple[str, str]], depth: int):
         if depth > 40:
-            raise ValueError("Repository nesting exceeds 40 directories")
-        rules = _ignore_rules(directory, root, inherited)
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                visited += 1
-                if visited > 10000:
-                    raise ValueError("Repository exceeds 10,000 inspected entries; approve a smaller project")
-                path = Path(entry.path)
-                name = entry.name
-                if any(ord(c) < 32 or c in "\\:" for c in name):
-                    continue
-                rel = path.relative_to(root).as_posix()
-                if name.startswith(".") or name in EXCLUDED or any(fnmatch.fnmatch(name.lower(), p) for p in SECRET):
-                    continue
-                if entry.is_symlink() or path.is_junction():
-                    continue
-                if _ignored(rel, rules):
+            return
+        try:
+            with os.scandir(directory) as found:
+                entries = list(found)
+        except OSError:
+            if depth == 0:
+                raise
+            return
+        names = {entry.name for entry in entries}
+        rules = _ignore_rules(Path(directory), root, inherited) if IGNORE_FILES & names else inherited
+        for entry in entries:
+            name = entry.name
+            if name.startswith(".") or name in EXCLUDED or UNSAFE_NAME(name) or SECRET_NAME(name.lower()):
+                continue
+            rel = base + name
+            try:
+                if entry.is_symlink() or entry.is_junction() or _ignored(rel, rules):
                     continue
                 if entry.is_dir(follow_symlinks=False):
-                    walk(path, rules, depth + 1)
-                elif entry.is_file(follow_symlinks=False) and is_text_file(path):
-                    size = entry.stat(follow_symlinks=False).st_size
-                    if size > MAX_TEXT_FILE_BYTES:
-                        if large_files is not None:
-                            large_files.append({"path": rel, "bytes": size})
-                        continue
-                    with path.open("rb") as source:
-                        raw = source.read(MAX_TEXT_FILE_BYTES + 1)
-                    if len(raw) > MAX_TEXT_FILE_BYTES:
-                        if large_files is not None:
-                            large_files.append({"path": rel, "bytes": path.stat().st_size})
-                        continue
-                    if total + len(raw) > 8_000_000 or len(files) >= 1000:
-                        if large_files is not None:
-                            large_files.append({"path": rel, "bytes": len(raw)})
-                        continue
-                    try:
-                        text = raw.decode("utf-8")
-                    except UnicodeDecodeError:
-                        continue
-                    if "\x00" not in text:
-                        files[rel] = text
-                        total += len(raw)
+                    yield from walk(entry.path, rel + "/", rules, depth + 1)
+                elif entry.is_file(follow_symlinks=False) and _text_name(name):
+                    yield rel, entry
+            except OSError:
+                continue
 
-    walk(root, [])
+    yield from walk(str(root), "", [], 0)
+
+
+# File text by absolute path, kept with the size and modification time it was read at. Snapshots
+# run before and after every command, so an unchanged file is not reopened. Like Git's racy-clean
+# rule, a read is reused only when the file had already been still for RACY_NS when it was read: a
+# same-size rewrite within one clock tick of that read cannot hide behind an unchanged timestamp.
+_TEXTS: dict[str, tuple[int, int, str | None]] = {}
+_TEXTS_LIMIT = 50_000
+RACY_NS = 2_000_000_000
+
+
+def _cached_text(path: str, size: int, mtime_ns: int) -> tuple[bool, str | None]:
+    known = _TEXTS.get(path)
+    if known is not None and known[0] == size and known[1] == mtime_ns:
+        return True, known[2]
+    return False, None
+
+
+def _remember_text(path: str, size: int, mtime_ns: int, text: str | None, read_at_ns: int) -> None:
+    if mtime_ns > read_at_ns - RACY_NS:
+        _TEXTS.pop(path, None)
+        return
+    if len(_TEXTS) >= _TEXTS_LIMIT:
+        _TEXTS.clear()
+    _TEXTS[path] = (size, mtime_ns, text)
+
+
+def _read_text(path: str, size: int, mtime_ns: int) -> str | None:
+    """A file's UTF-8 text, from the cache while its size and modification time are unchanged;
+    None when it is too large for model context, binary or not UTF-8."""
+    hit, text = _cached_text(path, size, mtime_ns)
+    if hit:
+        return text
+    read_at = time.time_ns()
+    with open(path, "rb") as source:
+        raw = source.read(MAX_TEXT_FILE_BYTES + 1)
+    try:
+        text = raw.decode("utf-8") if len(raw) <= MAX_TEXT_FILE_BYTES else None
+    except UnicodeDecodeError:
+        text = None
+    if text is not None and "\x00" in text:
+        text = None
+    if len(raw) == size:
+        _remember_text(path, size, mtime_ns, text, read_at)
+    return text
+
+
+def cached_text(path: str) -> str | None:
+    """A regular file's text through the snapshot cache (see _read_text); None for a link or anything unreadable."""
+    try:
+        info = os.stat(path, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_TEXT_FILE_BYTES:
+            return None
+        return _read_text(path, info.st_size, info.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def may_contain(path: str, needle: str, limit: int = 64 * 1024 * 1024) -> bool:
+    """False only when a regular file certainly lacks ``needle`` (its UTF-8 bytes are absent), so a
+    search can skip it without decoding it line by line. Links, larger files and errors answer True."""
+    try:
+        info = os.stat(path, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
+            return True
+        with open(path, "rb") as source:
+            return needle.encode("utf-8") in source.read(limit)
+    except OSError:
+        return True
+
+
+def _inventory_python(root: Path) -> dict[str, str]:
+    files: dict[str, str] = {}
+    total = 0
+    for rel, entry in _text_entries(root):
+        if len(files) >= 1000:
+            break
+        info = entry.stat(follow_symlinks=False)
+        if info.st_size > MAX_TEXT_FILE_BYTES or total + info.st_size > 8_000_000:
+            continue
+        text = _read_text(entry.path, info.st_size, info.st_mtime_ns)
+        if text is not None:
+            files[rel] = text
+            total += len(text.encode("utf-8")) if not text.isascii() else len(text)
     return dict(sorted(files.items()))
 
 
@@ -261,10 +358,24 @@ def metadata(files: dict[str, str]) -> dict:
 
 
 def workspace_metadata(root: Path) -> dict:
-    """Explorer inventory includes large assets without loading them into model context."""
+    """The explorer's listing: every visible text file's path and size, from directory entries alone,
+    so opening a project of any size reads no file. Files too large for model context are listed apart."""
+    files: list[dict] = []
     large_files: list[dict] = []
-    files = _inventory_python(root, large_files)
-    return {**metadata(files), "large_files": sorted(large_files, key=lambda entry: entry["path"])}
+    for rel, entry in _text_entries(root):
+        try:
+            size = entry.stat(follow_symlinks=False).st_size
+        except OSError:
+            continue
+        (large_files if size > MAX_TEXT_FILE_BYTES else files).append({"path": rel, "bytes": size})
+    files.sort(key=lambda row: row["path"])
+    large_files.sort(key=lambda row: row["path"])
+    paths = [row["path"] for row in files]
+    return {"files": files,
+            "python_tests": [p for p in paths if PurePosixPath(p).name.startswith("test") and p.endswith(".py")],
+            "manifests": [p for p in paths if PurePosixPath(p).name in {"pyproject.toml", "package.json", "Cargo.toml", "requirements.txt"}],
+            "limitations": "Listing of visible text files; agent tools read and search them on demand. Conservative gitignore subset; hidden, binary and credential-like paths excluded. No semantic index.",
+            "large_files": large_files}
 
 
 def workspace_text(root: Path, path: str) -> dict:

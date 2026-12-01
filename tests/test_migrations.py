@@ -128,6 +128,19 @@ class ModuleMigrationTests(unittest.TestCase):
         with self.assertRaises(SchemaTooNew):
             migrations.ensure(self.path, "notes", v1)  # an older Dikdik must not touch a v2 module
 
+    def test_a_module_already_at_its_version_is_not_rechecked_on_every_project_switch(self):
+        from unittest.mock import patch
+        v1 = [(1, "create", migrations.script("CREATE TABLE seen (id TEXT PRIMARY KEY);"))]
+        migrations.ensure(self.path, "seen", v1)
+        with patch("dikdik.migrations.sqlite3.connect", side_effect=AssertionError("database opened")):
+            self.assertEqual(migrations.ensure(self.path, "seen", v1)["applied"], [])
+        replaced = Path(self.temp.name) / "replacement.sqlite3"
+        migrate(replaced)
+        self.path.unlink()
+        replaced.rename(self.path)
+        migrations.ensure(self.path, "seen", v1)  # a different file at the same path is checked again
+        self.assertEqual(migrations.module_versions(self.path)["seen"], 1)
+
     def test_script_steps_reject_incomplete_sql(self):
         with self.assertRaises(ValueError):
             migrations.ensure(self.path, "bad", [(1, "bad", migrations.script("CREATE TABLE x (a"))])

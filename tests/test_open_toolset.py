@@ -244,6 +244,24 @@ class BackgroundTests(unittest.TestCase):
             text += self.shells.read(result["background_id"], owner="t", wait=1)["output"]
         self.assertIn("hello Ada", text)
 
+    def test_a_quiet_read_waits_for_new_output_but_not_for_the_end(self):
+        code = "import time\nprint('one', flush=True)\ntime.sleep(1.5)\nprint('two', flush=True)\ntime.sleep(60)"
+        result = local_exec.run(self.root, "slow", threading.Event(), timeout=0.5, argv=self.py(code),
+                                background=self.shells, owner="t")
+        shell_id = result["background_id"]
+        text, deadline = result["output"], time.monotonic() + 15
+        while "one" not in text and time.monotonic() < deadline:
+            text += self.shells.read(shell_id, owner="t", quiet=1)["output"]
+        self.assertNotIn("two", text)
+        started = time.monotonic()
+        read = self.shells.read(shell_id, owner="t", quiet=20)
+        self.assertIn("two", read["output"])
+        self.assertEqual(read["status"], "running")
+        self.assertLess(time.monotonic() - started, 15)
+        started = time.monotonic()
+        self.assertEqual(self.shells.read(shell_id, owner="t", quiet=0.5)["output"], "")
+        self.assertGreaterEqual(time.monotonic() - started, 0.4)
+
     def test_cancelling_an_owner_stops_its_commands(self):
         result = local_exec.run(self.root, "sleep", threading.Event(), timeout=0.3,
                                 argv=self.py("import time\ntime.sleep(60)"), background=self.shells, owner="t")

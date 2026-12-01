@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.8.2 — 2026-12-01
+
+Big projects, opened instantly:
+- Projects of any size open: the 10,000-file limit is gone; folders nested deeper
+  than 40 levels or unreadable are skipped instead of refusing the project.
+- Opening and switching projects no longer waits for a read of the files: the
+  explorer listing reads no file contents (8.5–11 s to 0.16–0.36 s on real
+  projects), and migrations and bundled skills are checked once, not per switch.
+- The snapshot taken around every command reuses text cached by size and
+  modification time (8.6–24 s to about 0.1 s); `search_text` skips files that cannot
+  match before its per-file policy checks.
+- Fixed: watching a running command that keeps printing, such as `cargo build`, was
+  stopped as "going in circles". A read without `wait_seconds` now waits up to 20 s
+  for new output.
+
 ## 0.8.1 — 2026-11-27
 
 Work on another computer over SSH:

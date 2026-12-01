@@ -125,6 +125,9 @@ def _refresh_bundled(source: Path, target: Path) -> None:
         pass
 
 
+_SEEDED: set[str] = set()
+
+
 def _seed_bundled_skills(installed_dir: Path, store) -> None:
     """Copy bundled skills into <data>/skills-installed/ on first run so they
     appear out of the box. Non-destructive: a skill already there (including one
@@ -169,7 +172,10 @@ class SkillIndex:
         self.installed_dir = Path(installed_dir) if installed_dir else self.personal_dir.parent / "skills-installed"
         with self.store.connect() as db:
             db.execute(_SCHEMA)
-        _seed_bundled_skills(self.installed_dir, store)
+        seeded = str(self.installed_dir.absolute())
+        if seeded not in _SEEDED:  # shipped skills cannot change while Dikdik runs; a project switch need not recheck them
+            _seed_bundled_skills(self.installed_dir, store)
+            _SEEDED.add(seeded)
 
     def _enabled(self, db, skill_id: str) -> bool:
         row = db.execute("SELECT value FROM settings WHERE key=?", (f"skill_enabled:{skill_id}",)).fetchone()
