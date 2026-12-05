@@ -13,50 +13,7 @@ from dikdik import documents, research
 from dikdik.agent import ModelResponse, ToolCall
 from dikdik.engine import Engine, TERMINAL
 
-DDG_LITE = """<table><tr><td>1.&nbsp;</td><td>
-<a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.co.ke%2F&amp;rut=abc" class='result-link'>Example Developers &#x2014; Build</a>
-</td></tr><tr><td></td><td class='result-snippet'>
-<b>Example</b> builds custom software and AI.</td></tr>
-<a rel="nofollow" href="https://duckduckgo.com/y.js?ad=1" class='result-link'>An advert</a>
-</table>"""
-
 PROPOSAL = "# Proposal\n## Objectives\n1. Assess staff knowledge.\n2. Assess blood availability.\n"
-
-
-class KeylessSearchTests(unittest.TestCase):
-    def test_duckduckgo_lite_results_are_unwrapped_and_ads_dropped(self):
-        results = research.parse_duckduckgo_lite(DDG_LITE)
-        self.assertEqual(len(results), 1)
-        self.assertEqual(results[0]["url"], "https://example.co.ke/")
-        self.assertEqual(results[0]["title"], "Example Developers — Build")
-        self.assertEqual(results[0]["content"], "Example builds custom software and AI.")
-
-    def test_search_works_without_a_key_and_falls_back_to_wikipedia(self):
-        secrets = Mock()
-        secrets.list.return_value = []
-        self.assertTrue(research.configured(secrets))
-        self.assertFalse(research.tavily_connected(secrets))
-        wiki = json.dumps({"query": {"search": [{"title": "Malaria vaccine", "snippet": "<span>R21</span> vaccine"}]}})
-
-        def web(url, headers=None):
-            return DDG_LITE if "duckduckgo" in url else wiki
-        with patch("dikdik.research._get", side_effect=web):
-            found = research.search(secrets, {"query": "example developers"})
-        self.assertEqual(found["provider"], "DuckDuckGo")
-        self.assertEqual(found["results"][0]["url"], "https://example.co.ke/")
-
-        def blocked(url, headers=None):
-            if "duckduckgo" in url:
-                raise OSError("blocked")
-            return wiki
-        with patch("dikdik.research._get", side_effect=blocked):
-            found = research.search(secrets, {"query": "malaria vaccine"})
-        self.assertEqual(found["provider"], "Wikipedia")
-        self.assertEqual(found["results"][0]["url"], "https://en.wikipedia.org/wiki/Malaria_vaccine")
-        with patch("dikdik.research._get", side_effect=OSError("offline")):
-            self.assertEqual(research.search(secrets, {"query": "x"})["status"], "failed")
-        with self.assertRaises(ValueError):
-            research.search(secrets, {"query": ""})
 
 
 class ContinuityTests(unittest.TestCase):
@@ -82,15 +39,22 @@ class ContinuityTests(unittest.TestCase):
         return self.engine.attachments.add({"name": name, "type": "application/octet-stream",
                                             "data": base64.b64encode(data).decode()})["id"]
 
-    def test_chat_always_has_web_search_and_no_project_rules(self):
-        model = Mock()
-        model.respond.return_value = ModelResponse("Hi! How can I help?", [])
-        with patch("dikdik.engine.CompatibleAgentModel", return_value=model):
-            self.wait(self.engine.submit({"objective": "hi", "mode": "chat", "verification": "syntax", "approve_external": True}))
-        messages, tools = model.respond.call_args.args
-        names = {tool["function"]["name"] for tool in tools}
-        self.assertTrue({"web_search", "web_fetch", "read_document", "read_image", "statistics"} <= names)
-        system = messages[0]["content"]
+    def test_chat_searches_through_connected_services_and_has_no_project_rules(self):
+        def chat():
+            model = Mock()
+            model.respond.return_value = ModelResponse("Hi! How can I help?", [])
+            with patch("dikdik.engine.CompatibleAgentModel", return_value=model):
+                self.wait(self.engine.submit({"objective": "hi", "mode": "chat", "verification": "syntax", "approve_external": True}))
+            messages, tools = model.respond.call_args.args
+            return messages[0]["content"], {tool["function"]["name"] for tool in tools}
+        system, names = chat()
+        self.assertTrue({"web_fetch", "read_document", "read_image", "statistics"} <= names)
+        self.assertNotIn("web_search", names)  # no search service connected: nothing is sent anywhere
+        self.assertIn("WEB SEARCH IS NOT SET UP", system)
+        self.engine.models.secrets.set(research.SEARXNG, b"http://127.0.0.1:8888")
+        system, names = chat()
+        self.assertIn("web_search", names)
+        self.assertNotIn("WEB SEARCH IS NOT SET UP", system)
         self.assertIn("RESEARCH BEFORE YOU ANSWER", system)
         self.assertNotIn("selected project folder", system)
         self.assertNotIn("Task ownership", system)

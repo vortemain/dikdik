@@ -2867,7 +2867,7 @@ class Engine:
             "no placeholders; LaTeX in it becomes real Word equations — then summarise it and name the file. Keep a short "
             "plan with task_tracker for multi-step work and finish it without stopping to ask permission for each step.\n"
             f"Commands: {shell_note}\n\n"
-            + (CLARIFY_NOTE if questioning else "") +
+            + (CLARIFY_NOTE if questioning else "") + ("" if researching else research.NO_SEARCH_NOTE) +
             "TEACH LIKE A GREAT TUTOR: When someone is learning, build understanding: start from intuition and a real-life "
             "example, define every symbol, work an example step by step with real numbers, point out the common mistake, "
             "summarise in one or two lines, and end with a short practice question (with the answer). Adapt to the level "

@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from .agent import BROWSER_ACTION_TOOLS, BROWSER_TOOL, SHELL_TOOL, TOOLS, WEB_FETCH_TOOL
 from .browser_network import public_url
 from . import host_browser
+from . import research
 from .interactive_browser import BrowserSessions, available as interactive_available, web_fetch
 from .planning import TASK_TRACKER, WRITE_PLAN, READ_PLAN
 from . import migrations
@@ -289,7 +290,7 @@ class BrowserService:
         self.store.status(task)
         if not self.enabled():
             raise PermissionError("Browser tools are disabled in Settings")
-        return web_fetch(url)
+        return research.fetch(self.engine.models.secrets, url, web_fetch)
 
     def route(self, method, raw_path, body=None):
         path = urlsplit(raw_path).path

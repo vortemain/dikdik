@@ -145,12 +145,22 @@ OPENAPI = {
             "delete": {"summary": "Delete a webhook", "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}],
                       "responses": {"200": {"description": "Deleted"}}}},
         "/api/research": {
-            "get": {"summary": "Tavily connection status (no credentials)", "responses": {"200": {"description": "Session status"}}},
-            "post": {"summary": "Connect Tavily for this process only",
+            "get": {"summary": "Web research services: order, connection state and last problem (no credentials)",
+                    "responses": {"200": {"description": "Research status"}}},
+            "post": {"summary": "Turn Dikdik Search on or off, or connect Tavily, SearXNG or Firecrawl (saved encrypted)",
                      "requestBody": {"required": True, "content": {"application/json": {"schema": {
-                         "type": "object", "required": ["api_key"], "properties": {"api_key": {"type": "string", "writeOnly": True}}}}}},
-                     "responses": {"200": {"description": "Connected"}, "400": {"description": "Invalid key"}}},
-            "delete": {"summary": "Disconnect Tavily", "responses": {"200": {"description": "Disconnected"}}}},
+                         "type": "object", "properties": {
+                             "service": {"type": "string", "enum": ["dikdik", "tavily", "searxng", "firecrawl"], "default": "tavily"},
+                             "enabled": {"type": "boolean", "description": "dikdik only: turn Dikdik Search on or off"},
+                             "api_key": {"type": "string", "writeOnly": True},
+                             "url": {"type": "string", "writeOnly": True}}}}}},
+                     "responses": {"200": {"description": "Connected"}, "400": {"description": "Invalid key or address"}}},
+            "delete": {"summary": "Disconnect a research service (default tavily)", "responses": {"200": {"description": "Disconnected"}}}},
+        "/api/research/test": {
+            "post": {"summary": "Run one small search through one connected service",
+                     "requestBody": {"content": {"application/json": {"schema": {
+                         "type": "object", "properties": {"service": {"type": "string", "enum": ["dikdik", "tavily", "searxng", "firecrawl"]}}}}}},
+                     "responses": {"200": {"description": "Result"}, "400": {"description": "Service not connected"}}}},
         "/api/agent-info": {"get": {"summary": "Agent tools, skills and hooks", "responses": {"200": {"description": "Agent info"}}}},
         "/api/settings/app": {"get": {"summary": "App settings", "responses": {"200": {"description": "Settings"}}},
                               "patch": {"summary": "Update app settings", "requestBody": {"content": {"application/json": {"schema": {"type": "object"}}}},

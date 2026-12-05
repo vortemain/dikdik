@@ -14,6 +14,7 @@ import { pluginsPane } from "./plugins-pane";
 import { mcpPane } from "./mcp-pane";
 import { boundedFilePreview, detectLanguage, fileFacts, highlight, highlightLines, languageLabel, supportedLanguages, projectStack } from "./highlight";
 import { providersPane } from "./providers-pane";
+import { researchPane } from "./research-pane";
 import { fileIcon, folderIcon, providerIcon, providerId, refreshFileIcons, vscodeLogo, dikdikLogo } from "./icons";
 import { fileTree, groupByDate, organiseTasks, parentFolders, parseTags, rankCommands, shortAge, splitDiff, statusKind, toolFileChanges, workspacePath, type LiveChange } from "./organise";
 import { renderRichText } from './rich-text';
@@ -2928,6 +2929,7 @@ async function connect(): Promise<void> {
     Object.assign(refreshPanels, {  // keeps the loaders registered at start-up (Platform, ACP, Apps)
       models: twoPanes(providersPane(el("panel-providers"), { ...paneDeps, takeProvider: () => { const id = pendingProvider; pendingProvider = null; return id; } }),
         modelsPane(el("panel-profiles"), paneDeps)),
+      research: researchPane(el("panel-research"), paneDeps),
       secrets: keysPane(el("panel-secrets"), paneDeps),
       skills: skillsPane(el("panel-skills"), { ...paneDeps, useSkill }),
       memory: memoryPane(el("panel-memory"), paneDeps),
@@ -3105,7 +3107,7 @@ themeSelect.addEventListener("change", () => {
   applyTheme(themeSelect.value);
 });
 
-const PANE_TITLES: Record<string, string> = { general: "General", models: "Models", agents: "Agents", secrets: "API keys", skills: "Skills", memory: "Memory", plugins: "Plugins", mcp: "MCP servers", automations: "Automations", platform: "Platform", acp: "ACP agents", apps: "Apps", git: "Git" };
+const PANE_TITLES: Record<string, string> = { general: "General", models: "Models", research: "Web research", agents: "Agents", secrets: "API keys", skills: "Skills", memory: "Memory", plugins: "Plugins", mcp: "MCP servers", automations: "Automations", platform: "Platform", acp: "ACP agents", apps: "Apps", git: "Git" };
 
 // --- automations ----------------------------------------------------------
 let automations: Automation[] = [];
