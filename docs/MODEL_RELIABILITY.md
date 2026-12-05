@@ -51,7 +51,10 @@ limits and candidate verification intact:
   data; they never become system instructions or change runtime permissions.
   Existing checkpoints cannot recover reasoning that older code already discarded.
 - Failure and retry rows show category, attempt, HTTP status and a safe explanation,
-  rather than provider bodies, keys, raw exceptions or arbitrary metadata.
+  rather than provider bodies, keys, raw exceptions or arbitrary metadata. Since
+  2026-12-05 they may also carry `provider_detail`: only the provider's error message,
+  on one line, at most 500 characters, with the request's key and known credential
+  shapes masked. It is recorded for diagnosis and never becomes the shown error.
 - Context compaction retains earlier user requirements, the latest reported
   checklist, bounded excerpts of findings and authoritative current change/test
   state. Large completed observations are excerpted; a large group no longer
@@ -152,3 +155,67 @@ Anthropic request was made. Remaining risks: the exact event and error shapes of
 API, thinking blocks whose text and tool calls arrive interleaved (they are replayed thinking
 first, then text, then tool calls), and models whose names do not follow `claude-<family>-N-M`
 (they are treated as older models and get no thinking).
+
+## Smaller requests (2026-12-05)
+
+The recorded runs (62 tasks, 45M input tokens) showed that 91% of input came from long
+agent-mode tasks, where every step re-sends the whole conversation, and that a bare "hi" cost
+about 16,700 input tokens because each request carried every tool definition and skill.
+Output was 2% of tokens, so none of these changes limit what the model writes.
+
+- Rarely used tools (the browser_* actions, load and fault tests, DAST, performance and
+  stability runs, architecture and decision records, security scan, statistics, literature
+  and session search, parallel edits; in chats also quality_check, release_gate and
+  record_requirements) are offered by name in a `load_tools` listing with a one-line summary
+  each. Loading them, or calling one by name, sends their definitions from the next step;
+  a successful `browse_url` or `preview_app` loads the browser tools. Loaded tools survive a
+  pause and resume. When the rare tools present total under 6,000 bytes nothing is deferred.
+  A load changes the tool list once, so the provider's cache restarts from that step.
+- A passing `run_tests` check reaches the model with the last 1,500 characters of its output;
+  the recorded check event keeps the whole log, and a failing check keeps all of its output.
+- `preview_app` no longer repeats the desktop page text and control list for the mobile and
+  dark views when they are the same.
+- A read whose result is identical to one still in the conversation returns a one-line
+  pointer to that earlier result instead of the text again. After an edit, or once the
+  earlier result has been condensed away, the full text comes back.
+- Four steps in a row that each read one thing get one hint to batch independent reads.
+- Compaction condenses to 40% of the context limit instead of 50%, so compactions (each a
+  summary call and a cache restart) are rarer. When a small window cannot fit 40% beside the
+  system prompt and tools, it falls back to 50%.
+- Simple requests (as classified by effort) no longer load the always-on planning skill or,
+  when no skill matches, every skill; agent-mode skill catalogs give each skill's first
+  sentence (at most 90 characters) instead of 160.
+- Chats use the router's fast model for conversation summaries, as agent runs already did.
+- The cost line under a turn says "nothing cached by this provider" after three or more calls
+  and 20,000 input tokens with no cached input reported.
+
+Measured with a mocked model on an empty project: a "hi" request went from about 39,700 to
+31,900 characters in chat and from about 69,800 to 40,000 in agent mode. These are request
+sizes, not live-provider token counts. Remaining risk: a model that needs a deferred tool
+spends one extra step loading it, and a model that calls one without its definition may get
+its arguments wrong once before the definition arrives.
+
+## Gemini parallel tool calls (2026-12-05)
+
+Chat tasks on Google Gemini (`gemini-4-argon`, `gemini-4-hydrogen`, through the
+OpenAI-compatible endpoint) failed with HTTP 400 on the request after their tool calls.
+In the saved events every follow-up after a batch of two or more parallel calls failed
+(11 of 11), and every follow-up after a single call succeeded. The saved transcripts show
+why: single calls kept `extra_content.google.thought_signature`, but no call in any
+parallel batch carried one. Gemini requires a signature on the first function call of
+each step and refuses the request without it.
+
+- When the endpoint is Google's (`generativelanguage.googleapis.com` or
+  `aiplatform.googleapis.com`) and the first call of a batch has no signature, the adapter
+  gives that call Google's documented placeholder `skip_thought_signature_validator`.
+  Real signatures are returned unchanged and other calls stay unsigned. Other providers
+  are not affected.
+- A refused request now records the provider's own reason as `provider_detail` (see
+  above). Gemini wraps its error body in a one-item list, which is now read as well.
+
+Verified with stand-in transports only: Gemini answered the live check with HTTP 402
+(prepaid credit used up), so no live parallel-call request was made. Whether Gemini sent
+no signature for parallel calls, or sent it somewhere the stream assembler does not read,
+is not established. The placeholder covers both cases. The next live failure will record
+Gemini's reason. `deep-research-preview-04-2026` fails on its first request; that is a
+separate problem and this change does not address it.

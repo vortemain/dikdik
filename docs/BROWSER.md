@@ -70,10 +70,32 @@ URLs remain blocked. Preview execution requires the task's local execution and
 browser permissions and a profile that permits shell/browser work. Auto proceeds
 without per-tool prompts; explicit permission rules and the browser switch still apply.
 
+The model decides when a preview is worth running. No word in the request forces
+one, and finishing never waits for a preview: the tool description and the system
+prompt's "Choosing verification" section say to preview changes to what a page
+renders or how a browser flow behaves, and to prove backend, script, build and
+terminal work by running it (`run_tests`, `run_command`). A task that only ran
+commands on the computer and changed no files can finish without the project's
+checks, unless those checks already ran on the same files without passing. A
+passing preview of the current revision still lets a change finish when the
+project has no automated checks. When the agent's own preview rendered the current
+files with problems, it cannot finish as if the page works: it is asked once to fix
+and preview again or report the problems, and a second plain reply ends the task
+blocked.
+
 ## Public browsing
 
 `web_fetch` returns real text, HTML or JSON through a bounded, credential-free
-public GET with validated redirects. `browse_url` loads the rendered page and
+public GET with validated redirects. An HTML page becomes its main content as
+text (main or article content when there is enough of it; navigation, headers,
+footers, sidebars, cookie and consent banners, buttons and runs of short links
+are dropped). The model gets 8,000 characters at a time (JSON: 20,000; scripts
+using `dikdik_tools.web_fetch`: 20,000) with `truncated`, `total_chars` and
+`next_offset`; it calls again with `offset` (and optionally `max_chars`, up to
+20,000) to read on, and a task's continuation reads the page fetched for it in
+the last ten minutes instead of downloading it again. Six model turns after a
+page was read, the agent keeps only its opening and URL in later calls; the
+model can fetch it again. `browse_url` loads the rendered page and
 returns text, a screenshot and CSS selectors for visible controls.
 `browser_click`, `browser_fill`, `browser_select`, `browser_press`,
 `browser_scroll` and `browser_screenshot` operate on the retained page. Input

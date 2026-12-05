@@ -215,7 +215,9 @@ class EngineTests(unittest.TestCase):
                     if self.step == 1:
                         return ModelResponse("", [ToolCall(f"{path}-1", "edit_file", {"path": path, "before": fixes[path][0], "after": fixes[path][1]})], 5)
                     return ModelResponse("", [ToolCall(f"{path}-{self.step}", "run_tests" if self.step == 2 else "finish", {})], 5)
-                Model.seen_tools = [tool["function"]["name"] for tool in tools]
+                # Offered with a definition, or by name in the load_tools listing.
+                listing = next((tool["function"]["description"] for tool in tools if tool["function"]["name"] == "load_tools"), "")
+                Model.seen_tools = [tool["function"]["name"] for tool in tools] + re.findall(r"^- (\w+):", listing, re.M)
                 script = [ToolCall("c1", "parallel_edit", {"units": [{"task": "Fix add", "paths": ["calc.py"]}, {"task": "Fix mul", "paths": ["mul.py"]}]}),
                           ToolCall("c2", "run_tests", {}), ToolCall("c3", "finish", {})]
                 return ModelResponse("", [script[self.step - 1]], 5)

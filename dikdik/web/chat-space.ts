@@ -89,7 +89,7 @@ export function toolTimings(events: TaskEvent[]): Map<number, ToolTiming> {
   return out;
 }
 
-const READ_VERBS = new Set(["Read", "Searched", "Listed files", "Fetched page", "Researched with Tavily", "Looked up"]);
+const READ_VERBS = new Set(["Read", "Searched", "Listed files", "Read page", "Searched the web", "Searched the literature", "Searched past conversations", "Looked up"]);
 /** Reads, searches and lookups fold together; edits, commands and checks stay one row each. */
 export function groupable(verb: string): boolean { return READ_VERBS.has(verb); }
 
@@ -108,16 +108,21 @@ function phrase(verb: string, targets: string[]): string {
   const count = targets.length, unique = new Set(targets.filter(Boolean));
   const name = (target: string) => target.split(/[\\/]/).pop() || target;
   const times = (n: number) => n === 1 ? "once" : n === 2 ? "twice" : `${n} times`;
+  const files = (word: string) => count === 1 ? `${word} ${name(targets[0] ?? "") || "1 file"}` : `${word} ${unique.size || count} file${(unique.size || count) === 1 ? "" : "s"}`;
   if (verb === "Read") {
     if (count === 1) return `read ${name(targets[0] ?? "") || "1 file"}`;
     if (unique.size === 1) return `read ${count} sections of ${name([...unique][0]!)}`;
     return `read ${count} ${unique.size === count ? "files" : "sections"}`;
   }
+  if (verb === "Created") return files("created");
+  if (verb === "Edited") return files("edited");
+  if (verb === "Ran") return count === 1 ? "ran a command" : `ran ${count} commands`;
   if (verb === "Searched") return `searched ${times(count)}`;
   if (verb === "Listed files") return count === 1 ? "listed files" : `listed files ${times(count)}`;
-  if (verb === "Fetched page") return count === 1 ? "fetched 1 page" : `fetched ${count} pages`;
-  if (verb === "Researched with Tavily") return `searched the web ${times(count)}`;
-  return `${verb.toLowerCase()} ${times(count)}`;
+  if (verb === "Read page") return count === 1 ? "read 1 page" : `read ${count} pages`;
+  if (verb === "Searched the web") return `searched the web ${times(count)}`;
+  const lower = verb.charAt(0).toLowerCase() + verb.slice(1);
+  return count === 1 ? lower : `${lower} ${times(count)}`;
 }
 
 // --- cost meter ------------------------------------------------------------------
@@ -172,12 +177,17 @@ export function compactTokens(value: number): string {
   return `${(value / 1e6).toFixed(2).replace(/0$/, "")}M`;
 }
 
+// Enough repeated calls that a caching provider would have re-read the shared prefix from cache.
+const NO_CACHE_CALLS = 3, NO_CACHE_INPUT = 20000;
+
 /** One quiet line under a turn: "12.3k tokens · 9.8k cached · 2.5k fresh · 3 model calls · compacted once". */
 export function turnCostText(cost: TurnCost | null): string {
   if (!cost) return "";
   const parts: string[] = [];
   if (cost.total) parts.push(`${compactTokens(cost.total)} tokens`);
-  if (cost.hasCache && cost.input) parts.push(`${compactTokens(cost.cached)} cached`, `${compactTokens(cost.fresh)} fresh`);
+  if (cost.cached && cost.input) parts.push(`${compactTokens(cost.cached)} cached`, `${compactTokens(cost.fresh)} fresh`);
+  else if (cost.calls >= NO_CACHE_CALLS && cost.input >= NO_CACHE_INPUT) parts.push("nothing cached by this provider");
+  else if (cost.hasCache && cost.input) parts.push(`${compactTokens(cost.cached)} cached`, `${compactTokens(cost.fresh)} fresh`);
   if (cost.calls) parts.push(`${cost.calls} model call${cost.calls === 1 ? "" : "s"}`);
   if (cost.compactions) parts.push(cost.compactions === 1 ? "compacted once" : `compacted ${cost.compactions} times`);
   if (cost.cost !== undefined && cost.cost > 0) parts.push(`$${cost.cost < 1 ? cost.cost.toFixed(4) : cost.cost.toFixed(2)} reported`);

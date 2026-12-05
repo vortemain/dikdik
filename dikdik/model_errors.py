@@ -42,8 +42,11 @@ class ProviderError(ValueError):
 
     def __init__(self, kind: str, message: str | None = None, *, status: int | None = None,
                  retryable: bool | None = None, retry_after: float = 0, usage: dict | None = None,
-                 validation: str | None = None):
+                 validation: str | None = None, detail: str | None = None):
         self.kind = kind if kind in MESSAGES else "provider"
+        # The provider's own reason, already redacted and bounded by the caller; recorded for
+        # diagnosis, never shown as the error message.
+        self.detail = detail if isinstance(detail, str) and detail else None
         self.status = status if type(status) is int and 100 <= status <= 599 else None
         self.retryable = self.kind in TRANSIENT if retryable is None else retryable
         if retry_after > 5:
@@ -61,4 +64,5 @@ class ProviderError(ValueError):
     def details(self) -> dict:
         return {"kind": self.kind, "retryable": self.retryable,
                 **({"validation": self.validation} if self.validation else {}),
-                **({"http_status": self.status} if self.status else {})}
+                **({"http_status": self.status} if self.status else {}),
+                **({"provider_detail": self.detail} if self.detail else {})}

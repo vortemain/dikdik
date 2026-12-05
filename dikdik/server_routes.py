@@ -132,19 +132,46 @@ def build_routes(engine_or_stores):
         return {"ok": True, "model": config.model, "seconds": round(time.monotonic() - started, 2), "reply": reply}
 
     def research_routes(method, parts, body, query):
+        service = body.get("service") or query.get("service") or "tavily"
+        refs = {"tavily": [research.TAVILY], "searxng": [research.SEARXNG], "firecrawl": [research.FIRECRAWL, research.FIRECRAWL_URL]}
+        if len(parts) == 3 and parts[2] == "test" and method == "POST":
+            return 200, research.check(secrets, service)
         if len(parts) != 2:
             return None
         if method == "GET":
-            return 200, {"configured": research.configured(secrets), "session_only": True}
+            return 200, research.status(secrets)
+        if service == "dikdik" and method == "POST":
+            research.set_dikdik_enabled(secrets, body.get("enabled"))
+            return 200, research.status(secrets)
+        if service not in refs:
+            raise ApiError(400, "Choose dikdik, tavily, searxng or firecrawl")
         if method == "POST":
-            secrets.set_session(research.KEY_REF, ConnectionStore._key(body.get("api_key")))
-            return 200, {"configured": True, "session_only": True}
+            if service == "tavily":
+                secrets.set(research.TAVILY, ConnectionStore._key(body.get("api_key")))
+            elif service == "searxng":
+                secrets.set(research.SEARXNG, research.instance_url(body.get("url")).encode())
+            else:
+                key, url = body.get("api_key"), body.get("url")
+                if not key and not url:
+                    raise ApiError(400, "Enter a Firecrawl API key, a self-hosted Firecrawl address, or both")
+                values = [(research.FIRECRAWL, ConnectionStore._key(key) if key else None),
+                          (research.FIRECRAWL_URL, research.instance_url(url).encode() if url else None)]
+                for ref, value in values:
+                    if value:
+                        secrets.set(ref, value)
+                    else:
+                        try:
+                            secrets.delete(ref)
+                        except KeyError:
+                            pass
+            return 200, research.status(secrets)
         if method == "DELETE":
-            try:
-                secrets.delete(research.KEY_REF)
-            except KeyError:
-                pass
-            return 200, {"configured": False}
+            for ref in refs[service]:
+                try:
+                    secrets.delete(ref)
+                except KeyError:
+                    pass
+            return 200, research.status(secrets)
         return None
 
     def connection_routes(method, parts, body, query):

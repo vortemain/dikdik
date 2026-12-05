@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildTaskRequest, confirmationForRunMode, isTerminal, modePolicy, parseMode, parseVerification, resultStatus } from "../../dikdik/web/contracts";
+import { buildTaskRequest, confirmationForRunMode, isTerminal, modePolicy, parseMode, parseVerification, resultStatus, verificationNote } from "../../dikdik/web/contracts";
 
 const base = { objective: "Fix addition", mode: "offline" as const, verification: "syntax" as const, approveExecution: false, approveExternal: false, edits: '[{"path":"calculator.py","before":"a-b","after":"a+b"}]' };
 
@@ -55,9 +55,19 @@ describe("mode and permission boundaries", () => {
 
 describe("evidence-based status", () => {
   test("static checks can complete a change without claiming test verification", () => {
-    expect(resultStatus("completed", { verification_level: "checks", tests_verified: false })).toContain("Available project checks passed");
-    expect(resultStatus("completed", { verification_level: "checks", tests_verified: false })).toContain("not test-verified");
+    const result = { verification_level: "checks", tests_verified: false };
+    expect(resultStatus("completed", result)).not.toMatch(/test/i);
+    expect(verificationNote("completed", result)).toContain("Project checks passed");
+    expect(verificationNote("completed", result)).toContain("no tests ran");
     expect(resultStatus("blocked", { verification_level: "checks", error: "Typecheck failed" })).toBe("Typecheck failed");
+  });
+  test("a change with no available checks reads plainly and keeps the evidence aside", () => {
+    const result = { verification_level: "unavailable", tests_verified: false, source_modified: true };
+    expect(resultStatus("completed", result)).toBe("Your files are updated; Undo puts back what this turn changed.");
+    expect(verificationNote("completed", result)).toBe("No tests or checks ran: the project has none set up, or their tool is not installed.");
+    expect(verificationNote("completed", { verification_level: "no_new_failures", tests_verified: false })).toContain("nothing new fails");
+    expect(verificationNote("completed", { tests_verified: true })).toBe("");
+    expect(verificationNote("failed", { error: "x" })).toBe("");
   });
   test("recognizes all stopped states without inventing success", () => {
     for (const state of ["completed", "failed", "blocked", "cancelled", "interrupted"]) {
@@ -68,10 +78,11 @@ describe("evidence-based status", () => {
     expect(resultStatus("running")).toContain("Work is running");
   });
   test("completion and syntax checks do not imply tests passed", () => {
-    const status = resultStatus("completed", { checks: [{ kind: "syntax", status: "passed" }] });
-    expect(status).toContain("NOT TEST-VERIFIED");
-    expect(status).toContain("syntax: passed");
-    expect(resultStatus("completed", {})).toContain("NOT TEST-VERIFIED");
+    const result = { checks: [{ kind: "syntax", status: "passed" }] };
+    expect(resultStatus("completed", result)).not.toContain("passed");
+    expect(verificationNote("completed", result)).toBe("No tests ran. Checks: syntax: passed.");
+    expect(verificationNote("completed", {})).toBe("No tests ran.");
+    expect(resultStatus("blocked", result)).toContain("NOT TEST-VERIFIED");
   });
   test("reports verification only with backend evidence and prioritizes errors", () => {
     expect(resultStatus("completed", { tests_verified: true })).toContain("not proof of every acceptance criterion");

@@ -25,6 +25,8 @@ Behaviour (keyed on words in the latest user message):
 - "QUESTION": asks a clarifying question with choices, then a sensitive one (REPORT_DB_PASSWORD), and replies
   with the tool results it received, so sealed answers can be checked (works in chat and agent tasks);
 - "FILES": creates three files and edits one, a delay apart (the Explorer follows live);
+- "WAIT": runs a six-second command twice, so running steps can be watched;
+- "MANY": searches and fetches a page, then creates 24 files in batches and edits one (a large diff);
 - "PREVIEW": previews a Next.js project twice with `npx next dev` (needs command approval);
 - "MARKDOWN": a reply with a table, an alert, a quote and a file path, plus
   provider "reasoning_content" (shown as a Thinking row);
@@ -46,6 +48,10 @@ MARKDOWN = ("Here is what I found in `calculator.py:2`.\n\n| File | Lines |\n|:-
 FILES = [("src/app/page.tsx", "export default function Page() {\n  return <main>Tasks</main>;\n}\n"),
          ("src/lib/todos.ts", "export type Todo = { id: string; title: string; done: boolean };\n"),
          ("src/app/globals.css", "main { padding: 2rem; }\n")]
+# "MANY": dozens of new files in deep folders, for checking the Changes panel with a large diff.
+MANY = [(f"calc/{group}/very/deeply/nested/package/{name}_{i}.py",
+         "".join(f"def {name}_{i}_{k}(a, b):\n    \"\"\"Step {k} of {name}.\"\"\"\n    return a + b * {k}\n\n" for k in range(12)))
+        for i in range(8) for group, name in (("ops", "operation"), ("io", "reader"), ("ui", "widget"))]
 
 
 CITED = ("The calculator adds two numbers, and the tests cover the positive cases [1]. Python's own guidance on "
@@ -153,6 +159,20 @@ def make_handler(expected_key: str, log_path: str | None, delay: float):
                 data = reply("Previewing the app.", [call("preview_app", {"command": "npx next dev --port {port}", "path": "/"}, n)])
             elif "PREVIEW" in objective:
                 data = reply("Previewed the app; it is running in the Browser panel.")
+            elif "WAIT" in objective and "run_command" in tools and done.count("run_command") < 2:
+                data = reply("Waiting on a slow command.", [call("run_command", {"command": 'python -c "import time; time.sleep(6)"'}, n)])
+            elif "WAIT" in objective:
+                data = reply("The slow commands finished.")
+            elif "MANY" in objective and "web_fetch" in tools and "web_fetch" not in done:
+                data = reply("Looking things up first.", [call("web_search", {"query": "python calculator module layout"}, n),
+                                                          call("web_fetch", {"url": "https://example.com/docs/calculator"}, n + 1)])
+            elif "MANY" in objective and done.count("create_file") < len(MANY):
+                batch = MANY[done.count("create_file"):done.count("create_file") + 8]
+                data = reply("Writing the next files.", [call("create_file", {"path": path, "content": text}, n + i) for i, (path, text) in enumerate(batch)])
+            elif "MANY" in objective and "edit_file" not in done:
+                data = reply("Wiring it up.", [call("edit_file", {"path": "calculator.py", "before": "def add(a, b):", "after": "from calc.ops import *  # noqa\n\n\ndef add(a, b):"}, n)])
+            elif "MANY" in objective:
+                data = reply(f"Split the calculator into {len(MANY)} modules.")
             elif "CHATSPACE" in scenario and "task_tracker" in tools and done.count("task_tracker") < 1:
                 time.sleep(delay)
                 data = reply("", [call("task_tracker", tracker(0), n)], reasoning="The user wants a review of the calculator. "

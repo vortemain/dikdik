@@ -174,6 +174,24 @@ Update this table (and section 1 if behaviour changed) at the end of every phase
   directory entries alone and reads no file; its `large_files` are the files
   over 256KB. Root discovery has no entry limit, so a project of any size opens;
   folders nested more than 40 deep, or unreadable, are skipped.
+- Opening, switching and stopping do no work that grows with history. Building an
+  `Engine` reads no transcript (they are saved atomically; resume reports a bad
+  one), and the unfinished-browser-capture check uses the `events_browser`
+  partial index. Each engine reads its project into the `inventory()` cache on
+  a background thread (eight reader threads, stopped by `close()`), so the first
+  task does not wait on cold reads; a task waits for that warm-up and stops with
+  its cancel flag. Engines warm the toolchain probes until one warm-up finishes,
+  so a quick project switch does not skip it. Listing recent projects resolves
+  the program folder once and compares the stored (already resolved) paths.
+  Model requests share one verifying TLS context (`providers.tls_context()`),
+  an agent task starts its database port probes before reading the project
+  (`local_exec.prefetch_toolchain`), skill front matter is cached by mtime and
+  size, skill folders are checked for links without resolving every file, and
+  a warm `inventory()` takes cached files on the walking thread.
+  A turn stores only the files it changed under `artifacts/<task>/`. Bundled
+  static files carry an `ETag` with `Cache-Control: no-cache` (the page itself
+  stays `no-store`), and icons are looked up on request. The desktop entry point
+  opens its window with a loading page before importing the server.
 - `workspace_files.py` streams reads/searches without loading a whole minified
   line. `read_file` accepts `start_line`, `start_column`, `max_lines`, `max_chars`
   and supplies explicit continuation positions. `search_text` returns line and

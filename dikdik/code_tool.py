@@ -82,6 +82,7 @@ def language_name(language) -> str:
 
 # --- what this computer has ------------------------------------------------------------
 _CACHE: dict = {}
+_DETECTING = threading.Lock()  # one search at a time; a second caller waits for its result
 
 
 def forget() -> None:
@@ -123,6 +124,13 @@ def detect(path: str | None = None) -> dict[str, dict]:
     search = path if path is not None else local_exec.child_env().get("PATH", os.environ.get("PATH", ""))
     if search in _CACHE:
         return _CACHE[search]
+    with _DETECTING:
+        if search not in _CACHE:
+            _CACHE[search] = _detect(search)
+        return _CACHE[search]
+
+
+def _detect(search: str) -> dict[str, dict]:
     found: dict[str, dict] = {"python": {"program": "python", "runner": "python"}}
     seen: dict[str, str | None] = {}
     for language, spec in LANGUAGES.items():
@@ -150,7 +158,6 @@ def detect(path: str | None = None) -> dict[str, dict]:
                 break
             found[language] = {"program": program, "runner": runner}
             break
-    _CACHE[search] = found
     return found
 
 
@@ -455,8 +462,8 @@ def statistics(path, analysis, **arguments):
     return call("statistics", path=path, analysis=analysis, **arguments)
 
 
-def web_fetch(url):
-    return call("web_fetch", url=url)
+def web_fetch(url, **arguments):
+    return call("web_fetch", url=url, **{"max_chars": 20000, **arguments})
 
 
 def web_search(query, **arguments):

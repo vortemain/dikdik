@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from .agent import BROWSER_ACTION_TOOLS, BROWSER_TOOL, SHELL_TOOL, TOOLS, WEB_FETCH_TOOL
 from .browser_network import public_url
-from . import host_browser
+from . import host_browser, research, tool_output
 from .interactive_browser import BrowserSessions, available as interactive_available, web_fetch
 from .planning import TASK_TRACKER, WRITE_PLAN, READ_PLAN
 from . import migrations
@@ -27,6 +27,7 @@ AGENT_ACTIONS = {"browser_snapshot": "snapshot", "browser_click": "click", "brow
                  "browser_screenshot": "screenshot", "browser_inspect": "inspect", "browser_evaluate": "evaluate",
                  "browser_console": "console", "browser_network": "network"}
 QUIET_ACTIONS = {"inspect", "evaluate", "console", "network", "screenshot"}
+PAGE_CACHE, PAGE_SECONDS = 16, 600  # pages kept so web_fetch continuations read the same text without refetching
 
 
 class CaptureCancel:
@@ -55,6 +56,10 @@ def _text(value, limit):
     return "".join(c for c in value[:limit] if ord(c) >= 32 or c in "\n\t")
 
 
+UNFINISHED_CAPTURES = ("SELECT task_id,data FROM events WHERE seq IN (SELECT MAX(seq) FROM events "
+                       "WHERE kind IN ('browser_started','browser_result') GROUP BY task_id) AND kind='browser_started'")
+
+
 class BrowserService:
     def __init__(self, engine):
         self.engine, self.store = engine, engine.store
@@ -65,11 +70,14 @@ class BrowserService:
         self._launch_verified = False
         self._idle = threading.Event()
         self._idle.set()
+        self._pages: dict[tuple, tuple[float, dict]] = {}
         migrations.ensure(self.store.path, "browser_snapshots", [(1, "browser screenshots", migrations.script(
             "CREATE TABLE IF NOT EXISTS browser_snapshots (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, created REAL NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, png BLOB NOT NULL);\n"
             "CREATE INDEX IF NOT EXISTS browser_snapshots_task ON browser_snapshots(task_id,created);\n"))])
+        migrations.ensure(self.store.path, "browser_events", [(1, "index browser capture events", migrations.script(
+            "CREATE INDEX IF NOT EXISTS events_browser ON events(task_id, seq) WHERE kind IN ('browser_started','browser_result');\n"))])
         with self.store.connect() as db:
-            unfinished = db.execute("SELECT task_id,data FROM events WHERE seq IN (SELECT MAX(seq) FROM events WHERE kind IN ('browser_started','browser_result') GROUP BY task_id) AND kind='browser_started'").fetchall()
+            unfinished = db.execute(UNFINISHED_CAPTURES).fetchall()
         for row in unfinished:
             self.store.event(row["task_id"], "browser_result", {"status": "interrupted", "error": "Browser capture was interrupted by a service restart"})
 
@@ -285,11 +293,22 @@ class BrowserService:
             raise KeyError(snapshot)
         return row[0]
 
-    def fetch(self, task, url):
+    def fetch(self, task, url, offset=0, max_chars=None):
         self.store.status(task)
         if not self.enabled():
             raise PermissionError("Browser tools are disabled in Settings")
-        return web_fetch(url)
+        key, now = (task, url), time.monotonic()
+        with self._lock:
+            cached = self._pages.get(key)
+        if cached and now - cached[0] < PAGE_SECONDS:
+            page = cached[1]
+        else:
+            page = research.fetch(self.engine.models.secrets, url, web_fetch)
+            with self._lock:
+                self._pages[key] = (now, page)
+                for old in sorted(self._pages, key=lambda item: self._pages[item][0])[:-PAGE_CACHE]:
+                    del self._pages[old]
+        return tool_output.page_window(page, offset, max_chars)
 
     def route(self, method, raw_path, body=None):
         path = urlsplit(raw_path).path

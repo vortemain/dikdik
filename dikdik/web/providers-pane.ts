@@ -35,7 +35,6 @@ export function contextLabel(tokens: number | null): string {
 export function providersPane(root: HTMLElement, deps: PaneDeps & { takeProvider?: () => string | null }): () => Promise<void> {
   const { request, make, message } = deps;
   let providers: CatalogProvider[] = [], selected = "", current = "", currentModel = "", currentProvider = "", query = "", generation = 0;
-  let researchReady = false;
   const live = new Map<string, LiveModel[]>();
   const loading = new Set<string>(), errors = new Map<string, string>();
   const fail = (error: unknown) => message(error instanceof Error ? error.message : "Something went wrong", true);
@@ -48,7 +47,6 @@ export function providersPane(root: HTMLElement, deps: PaneDeps & { takeProvider
       request<{ default_provider: string; order: string[]; providers: Record<string, CatalogProvider> }>("/api/model-catalog", "GET"),
       request<{ configured: boolean; model?: string; provider_name?: string; profile?: string }>("/api/model", "GET"),
     ]);
-    researchReady = (await request<{ configured: boolean }>("/api/research", "GET")).configured;
     providers = catalog.order.map(id => catalog.providers[id]!).filter(Boolean);
     generation++; live.clear(); loading.clear(); errors.clear();
     if (root.dataset.selectedProvider) { selected = root.dataset.selectedProvider; delete root.dataset.selectedProvider; }
@@ -265,27 +263,6 @@ export function providersPane(root: HTMLElement, deps: PaneDeps & { takeProvider
     if (provider) void fetchModels(provider);
   }
 
-  function researchPanel(): HTMLElement {
-    const box = make("section", "provider-detail provider-research");
-    box.append(make("strong", "", `Web research (optional) · Tavily · ${researchReady ? "Connected for this session" : "Not connected"}`),
-      make("p", "muted", "Search current documentation with source links. Enable web browsing for a task to let the agent search. Public queries go to Tavily. Your key stays in memory for up to 8 hours; provider limits apply."));
-    const form = make("form", "provider-connect");
-    const key = make("input") as HTMLInputElement;
-    key.type = "password"; key.autocomplete = "off"; key.placeholder = "Tavily API key"; key.setAttribute("aria-label", "Tavily API key");
-    const submit = make("button", "primary small", researchReady ? "Replace key" : "Connect Tavily") as HTMLButtonElement;
-    submit.type = "submit";
-    form.append(key, submit);
-    form.onsubmit = event => {
-      event.preventDefault(); const value = key.value.trim(); key.value = ""; submit.disabled = true;
-      void request("/api/research", "POST", { api_key: value }).then(() => load()).catch(error => { submit.disabled = false; fail(error); });
-    };
-    box.append(form);
-    if (researchReady) box.append(button("Disconnect Tavily", "ghost small", () => {
-      void request("/api/research", "DELETE").then(() => load()).catch(fail);
-    }));
-    return box;
-  }
-
   function render(): void {
     const chosen = providers.find(p => p.id === selected);
     root.dataset.view = chosen || selected === "custom" ? "provider" : "list";
@@ -316,7 +293,7 @@ export function providersPane(root: HTMLElement, deps: PaneDeps & { takeProvider
     plus.append(make("span", "provider-avatar", "+"), make("span", "provider-card-text", "Custom provider"));
     plus.onclick = () => { selected = "custom"; render(); toTop(); };
     grid.append(plus);
-    root.replaceChildren(head, grid, researchPanel());
+    root.replaceChildren(head, grid);
   }
 
   return async () => { try { await load(); } catch (error) { fail(error); } };

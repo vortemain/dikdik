@@ -101,11 +101,11 @@ class ConversationTests(unittest.TestCase):
     def test_message_sent_while_running_is_queued_then_run(self):
         gate, calls = threading.Event(), []
 
-        def slow_inventory(root):
+        def slow_inventory(root, cancel=None):
             calls.append(1)
             if len(calls) == 1:
                 gate.wait(5)
-            return inventory(root)
+            return inventory(root, cancel=cancel)
 
         with patch("dikdik.engine.inventory", side_effect=slow_inventory):
             task = self.engine.submit(offline("Fix addition", "a - b", "a + b"))
@@ -124,9 +124,9 @@ class ConversationTests(unittest.TestCase):
     def test_stop_drops_queued_messages(self):
         gate = threading.Event()
 
-        def slow_inventory(root):
+        def slow_inventory(root, cancel=None):
             gate.wait(5)
-            return inventory(root)
+            return inventory(root, cancel=cancel)
 
         with patch("dikdik.engine.inventory", side_effect=slow_inventory):
             task = self.engine.submit(offline("Fix addition", "a - b", "a + b"))

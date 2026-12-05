@@ -49,11 +49,12 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(self.engine.models.describe()["configured"])
         self.assertNotIn("conn.", json.dumps(self.routes("GET", "/api/secrets", {})[1]))
 
-    def test_expiry_and_process_shutdown_clear_credentials(self):
+    def test_tavily_key_is_kept_sealed_until_disconnected(self):
         self.routes("POST", "/api/research", {"api_key": "test-tavily-key"})
         self.assertTrue(research.tavily_connected(self.engine.models.secrets))
-        with patch("dikdik.session_credentials.time.monotonic", return_value=10**15):
-            self.assertFalse(research.tavily_connected(self.engine.models.secrets))
+        self.assertNotIn(b"test-tavily-key", (self.base / "data" / "secrets.bin").read_bytes())
+        self.routes("DELETE", "/api/research", {})
+        self.assertFalse(research.tavily_connected(self.engine.models.secrets))
 
     def test_research_routes_validate_and_hide_keys(self):
         self.assertEqual(self.routes("POST", "/api/research", {"api_key": "bad\nkey"})[0], 400)
@@ -93,20 +94,13 @@ class IntegrationTests(unittest.TestCase):
         self.routes("POST", "/api/research", {"api_key": "test-tavily-key"})
         opener = Mock()
         opener.open.side_effect = urllib.error.HTTPError("https://api.tavily.com/search", 432, "test-tavily-key", {}, None)
-        offline = {"status": "failed", "error": "Web search is unavailable right now"}
-        with patch("dikdik.research.urllib.request.build_opener", return_value=opener), \
-                patch("dikdik.research.keyless_search", return_value=offline):
+        with patch("dikdik.research.urllib.request.build_opener", return_value=opener):
             result = research.search(self.engine.models.secrets, {"query": "docs"})
-        self.assertIn("allowance", result["error"])
+        self.assertEqual(result["error"], research.UNAVAILABLE)  # the chat never shows Tavily's problem...
         self.assertNotIn("test-tavily-key", json.dumps(result))
-        # With keyless search reachable, a failed Tavily call falls back to it and says why.
-        found = {"status": "passed", "provider": "DuckDuckGo", "results": [{"title": "Docs", "url": "https://example.org", "content": ""}]}
-        with patch("dikdik.research.urllib.request.build_opener", return_value=opener), \
-                patch("dikdik.research.keyless_search", return_value=dict(found)):
-            result = research.search(self.engine.models.secrets, {"query": "docs"})
-        self.assertEqual(result["provider"], "DuckDuckGo")
-        self.assertIn("allowance", result["note"])
-        self.assertNotIn("test-tavily-key", json.dumps(result))
+        problem = self.routes("GET", "/api/research", {})[1]["services"]["tavily"]["problem"]
+        self.assertIn("allowance", problem)  # ...Settings does
+        self.assertNotIn("test-tavily-key", problem)
         with self.assertRaises(ValueError):
             research.search(self.engine.models.secrets, {"query": "docs", "max_results": True})
 

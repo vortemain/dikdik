@@ -232,3 +232,69 @@ after the local app restarts. Follow-ups, out of scope here: relay model calls b
 over `ssh -R` so API keys stay on this computer; listing repositories with the
 host's own `gh` sign-in; WSL distributions via `wsl.exe`; Windows hosts; and a
 self-contained build for hosts without Python 3.13.
+
+## ADR-010: The model chooses how to finish and verify (2026-12-05)
+
+Supersedes the finish rule in ADR-005 for the agent loop. Real task traces showed the
+hard-coded rules failing users: a regex over design words forced browser previews on a
+git SSH error and an Android build log and ended a server task blocked ("current browser
+verification is missing"); `finish` was refused 96 times across 8 tasks because only the
+host's own `run_tests` counted, one navbar task 57 times after the model's tests and build
+had passed; finishing with no file changes was refused for work done with git or SSH; and
+existing tests could not be edited even when the request changed their behaviour.
+
+Decision, matching how current coding agents work:
+- No word in a request forces a tool, skill or check. Preview and verification guidance
+  lives in the system prompt ("Choosing verification") and the tool descriptions.
+- A change can finish once the model has checked it after its last edit: passing
+  `run_tests`, a command, or a preview. A failing `run_tests` on the same files still needs a
+  pass or a repair; a preview that rendered problems still blocks a success claim.
+  `tests_verified` stays true only for a passing host test run on the current files.
+- A turn that ran commands and changed no files can finish.
+- Existing tests can be edited. Each change is noted to the model and listed as a RISK in
+  the release gate's `changed_tests` entry for review.
+- Work outside the project is allowed when the request needs it: the prompt asks the model
+  to ask first unless the user asked for that change, and to report it. Commands still
+  start in the project and `cd` outside it is still refused (it would run in the real
+  project behind a copy); files outside are named by absolute path. Dikdik itself stays
+  off limits, and command approval, permission rules, loopback and secret redaction are
+  unchanged.
+
+Consequences: more tasks finish with `tests_verified: false`, reported honestly, instead of
+looping or ending blocked. Reviewers should read the `changed_tests` gate.
+
+## ADR-011: Web research through Dikdik Search and the services the user connects (2026-12-05)
+
+The owner wants research as good as the best coding agents, with nothing for users to set
+up and no paid search APIs (the project is open source and the owner will not pay per
+search). The owner also asked to remove the keyless DuckDuckGo (HTML scraping) and
+Wikipedia fallback added in 0.5.1, judging its results not good enough.
+
+- **Dikdik Search** is a separate web service run by the owner: self-hosted SearXNG and
+  Firecrawl behind a small gateway, deployed on the owner's server. By the owner's
+  choice its code is not part of this repository; Dikdik only calls its HTTP API
+  (`/v1/register`, `/v1/search`, `/v1/read`). Each install registers once for an
+  anonymous token (sealed as `research.dikdik-token`). The address is a build constant
+  (`https://search.digikenya.co.ke`) that the `DIKDIK_SEARCH_URL` environment variable
+  overrides; `off` removes the service, and the test suite sets that so tests never
+  reach it. It is on by default when present, with a Turn off switch in
+  Settings → Web research. This reverses, for search only, the 2026-11-02 removal of
+  the sponsored gateway, at the owner's request: queries now leave the computer by
+  default, which Settings and `docs/WEB_RESEARCH.md` say plainly.
+- `web_search` tries Tavily (user key, optional), then Dikdik Search, then the user's own
+  SearXNG and Firecrawl (Advanced). A failing service is skipped silently; its problem is
+  shown in Settings, not in the conversation. With no service available `web_search` is
+  not offered and the chat prompt says live search is off.
+- `web_fetch` uses the user's own Firecrawl when connected, otherwise the built-in
+  public fetcher on this computer, and only for refused or near-empty pages asks Dikdik
+  Search, then Tavily. Readable pages never leave the computer. Targets pass the
+  public-address checks before any service is called.
+- All calls use the standard library, no proxy and no redirects (credentials never follow
+  one), with bounded responses. No new runtime dependency and no Docker in Dikdik
+  (ADR-007). Keys and addresses are saved encrypted under `research.*`, hidden from the
+  API-keys list; the Tavily key moved from session-only to saved, like provider keys.
+- Web research has its own Settings section instead of a panel under Models.
+
+Consequence: research quality for most users depends on the owner's Dikdik Search
+deployment and the engines SearXNG can reach from one server address; Tavily and the
+Advanced services remain for users who want their own.

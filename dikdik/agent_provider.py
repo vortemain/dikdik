@@ -4,6 +4,7 @@ import dataclasses
 import json
 import uuid
 from typing import Callable
+from urllib.parse import urlsplit
 
 from .agent import ModelResponse, ToolCall
 from .model_config import ModelConfig, from_environment
@@ -19,6 +20,23 @@ OVERSIZED_HINT = (
     ".md draft with create_document and append: true, then create the .docx with source set to that draft "
     "instead of repeating its text. Keep earlier findings; do not restart the investigation.")
 MAX_CALL_EXTRA_BYTES = 65536  # provider continuation data per tool call (signatures grow with the thinking)
+GOOGLE_HOSTS = ("generativelanguage.googleapis.com", "aiplatform.googleapis.com")
+# Google's documented stand-in for a function call that has no thought_signature of its own.
+UNSIGNED_CALL = "skip_thought_signature_validator"
+
+
+def signed_step(config: ModelConfig, calls: list[ToolCall]) -> list[ToolCall]:
+    """Gemini refuses the next request (HTTP 400) unless the first call of every step carries a
+    thought_signature, but its batches of parallel calls can arrive with none at all."""
+    host = (urlsplit(config.url).hostname or "").lower()
+    if not calls or not any(host == name or host.endswith("." + name) for name in GOOGLE_HOSTS):
+        return calls
+    extra = calls[0].extra_content or {}
+    google = extra.get("google") if isinstance(extra.get("google"), dict) else {}
+    if google.get("thought_signature"):
+        return calls
+    first = dataclasses.replace(calls[0], extra_content={**extra, "google": {**google, "thought_signature": UNSIGNED_CALL}})
+    return [first, *calls[1:]]
 
 
 def reasoning_context(message: dict) -> dict:
@@ -164,6 +182,7 @@ class CompatibleAgentModel:
                 if extra is not None and (not isinstance(extra, dict) or len(json.dumps(extra).encode()) > MAX_CALL_EXTRA_BYTES):
                     raise self._malformed("tool_extra", data)
                 calls.append(ToolCall(identity, name, parsed, json.loads(json.dumps(extra)) if extra else None))
+            calls = signed_step(self._config, calls)
             continuation = reasoning_context(message)
             if not content.strip() and not calls:
                 raise ProviderError("empty_response", usage=usage_breakdown(data))

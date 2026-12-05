@@ -160,10 +160,12 @@ class MemoryFlushTests(unittest.TestCase):
                            read_only=True, conversation=True, context_limit=96 * 1024)
         self.assertEqual(result.state, "completed")
         flushes = [d for k, d in events if k == "memory_flush"]
-        self.assertEqual(len(flushes), len([d for k, d in events if k == "context_compacted"]))
         self.assertTrue(flushes)
         kinds = [k for k, _ in events if k in {"memory_flush", "context_compacted"}]
-        self.assertEqual(kinds[0], "memory_flush")
+        # Each compaction follows exactly one flush; the run may end between a flush and its compaction.
+        self.assertIn("context_compacted", kinds)
+        self.assertEqual(kinds[::2], ["memory_flush"] * len(kinds[::2]))
+        self.assertEqual(kinds[1::2], ["context_compacted"] * len(kinds[1::2]))
         asked = [m for messages in model.seen for m in messages if m.get("role") == "user"
                  and isinstance(m.get("content"), str) and m["content"].startswith("Context will be condensed soon")]
         self.assertTrue(asked)

@@ -32,7 +32,7 @@ skill ids or copied bodies.
 | planning | Break the chosen task into concrete ordered work. |
 | research-first | Inspect the repository and callers before proposing a change. |
 | spec-to-ship | Coordinate the existing specification-to-delivery workflow. |
-| new-app | Build a new app on a modern stack (Next.js, Prisma with PostgreSQL) with its full feature set; always loaded for an empty project. |
+| new-app | Build a new app on a modern stack (Next.js, Prisma with PostgreSQL) with its full feature set; always loaded for an empty project. `ui-ux-design` and `browser-verification` load only by their own triggers or through `read_skill`, never because a design word appears somewhere in the request. |
 | test-driven-development | Develop behavior with focused regression tests. |
 | debugging | Diagnose the cause of an observed defect. |
 | code-review | Inspect a change for actionable correctness/maintenance issues. |
@@ -106,7 +106,9 @@ existing 24 KiB content budget (plus the fixed trust preamble). Core methodology
 user/plugin guidance have priority over other installed bodies. A body that does
 not fit is skipped without hiding subsequent smaller bodies. A catalog beyond half
 the budget falls back to ids, and exceptionally large catalogs are explicitly
-labelled truncated rather than silently presented as complete.
+labelled truncated rather than silently presented as complete. A request classified as
+simple gets the catalog and trigger-matched bodies only: no always-on body, and no fallback
+to every body when nothing matches.
 
 Use `$skill-id` or the id in the objective for explicit activation. Native agents,
 planners and read-only helpers receive `read_skill` when profile skills are enabled:
@@ -237,7 +239,7 @@ Priorities are integers from -10000 to 10000, lower first; ties preserve
 registration order. Every matching-event registration is evaluated, preserving
 audit visibility. **Any block wins**, independent of source or priority. An allow
 never authorizes a call: ordinary schema validation, tool availability, read-only
-constraints, approvals, creation policy, protected-test rules, sandbox/browser/MCP
+constraints, approvals, creation policy, sandbox/browser/MCP
 boundaries and verification still run. Plugins cannot register callbacks or
 change those decisions through `data`.
 

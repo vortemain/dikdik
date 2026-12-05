@@ -2,6 +2,7 @@
 
 import argparse
 import errno as errno_module
+import hashlib
 import hmac
 import html
 import importlib.util
@@ -59,15 +60,37 @@ STATIC = {
     "/shell.css": ("shell.css", "text/css; charset=utf-8"),
     "/icon.svg": ("icon.svg", "image/svg+xml"),
     **{f"/fonts/{name}.woff2": (f"fonts/{name}.woff2", "font/woff2") for name in FONTS},
-    **{f"/assets/{path.relative_to(WEB / 'assets').as_posix()}":
-       (path.relative_to(WEB).as_posix(), "image/svg+xml")
-       for path in (WEB / "assets").glob("*/*.svg") if path.is_file() and not path.is_symlink()},
     # Formulas (KaTeX) and diagrams (Mermaid) render offline from bundled copies.
     "/assets/katex/katex.min.css": ("assets/katex/katex.min.css", "text/css; charset=utf-8"),
-    **{f"/assets/katex/fonts/{path.name}": (f"assets/katex/fonts/{path.name}", "font/woff2")
-       for path in (WEB / "assets/katex/fonts").glob("*.woff2") if path.is_file() and not path.is_symlink()},
     "/assets/vendor/mermaid.min.js": ("assets/vendor/mermaid.min.js", "text/javascript; charset=utf-8"),
 }
+# Icons and formula fonts are looked up when requested (listing them all at import took most of a second).
+ASSET = re.compile(r"/assets/(?:([A-Za-z0-9_-]+)/([A-Za-z0-9_.-]+\.svg)|katex/fonts/([A-Za-z0-9_.-]+\.woff2))")
+_STATIC_TAGS: dict[str, tuple[int, int, str]] = {}
+
+
+def static_entry(path: str) -> tuple[str, str] | None:
+    """The bundled file a request path names, as (path under web/, type), or None."""
+    if path in STATIC:
+        return STATIC[path]
+    match = ASSET.fullmatch(path)
+    if match is None or ".." in path:
+        return None
+    filename = f"assets/{match[1]}/{match[2]}" if match[2] else f"assets/katex/fonts/{match[3]}"
+    target = WEB / filename
+    if not target.is_file() or target.is_symlink():
+        return None
+    return filename, "image/svg+xml" if match[2] else "font/woff2"
+
+
+def static_tag(filename: str, raw: bytes) -> str:
+    """A strong validator for one bundled file, recomputed only when the file changes."""
+    info = (WEB / filename).stat()
+    known = _STATIC_TAGS.get(filename)
+    if known is None or known[:2] != (info.st_mtime_ns, info.st_size):
+        known = (info.st_mtime_ns, info.st_size, '"' + hashlib.sha256(raw).hexdigest()[:32] + '"')
+        _STATIC_TAGS[filename] = known
+    return known[2]
 SESSION_AGE = 30 * 24 * 3600
 PAIRING_AGE = 600  # seconds a device-link code stays valid
 PAIRING_FAILURES = 5  # wrong codes before every outstanding code is revoked
@@ -200,14 +223,18 @@ def make_server(engine: Engine, port: int, token: str, remote: "remote_mode.Remo
         def log_message(self, format, *args):
             pass  # Never log authorization, objectives or repository contents.
 
-        def reply(self, status, data, mime="application/json", cookie=None, csp=PAGE_CSP, inline=False, filename=None):
+        def reply(self, status, data, mime="application/json", cookie=None, csp=PAGE_CSP, inline=False, filename=None, etag=None):
             body = json.dumps(data).encode() if mime == "application/json" else data
             self.send_response(status)
             if cookie:
                 self.send_header("Set-Cookie", cookie)
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            if etag:  # a bundled file: kept by the browser and revalidated on each use
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+            else:
+                self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             if inline:
                 # Present rather than download (the PDF/media reader needs this).
@@ -517,8 +544,12 @@ def make_server(engine: Engine, port: int, token: str, remote: "remote_mode.Remo
 
         def do_GET(self):
             path = urlsplit(self.path).path
-            if path in STATIC:
-                filename, mime = STATIC[path]
+            entry = static_entry(path) if path in STATIC or path.startswith("/assets/") else None
+            if path.startswith("/assets/") and entry is None:
+                self.reply(404, {"error": "Not found"})
+                return
+            if entry is not None:
+                filename, mime = entry
                 raw = (WEB / filename).read_bytes()
                 range_header = self.headers.get("Range")
                 if range_header and range_header.startswith("bytes="):
@@ -540,8 +571,17 @@ def make_server(engine: Engine, port: int, token: str, remote: "remote_mode.Remo
                     except (ValueError, IndexError):
                         self.send_response(416)
                         self.end_headers()
-                else:
+                elif path == "/":
                     self.reply(200, raw, mime)
+                else:
+                    tag = static_tag(filename, raw)
+                    if self.headers.get("If-None-Match") == tag:
+                        self.send_response(304)
+                        self.send_header("ETag", tag)
+                        self.send_header("Cache-Control", "no-cache")
+                        self.end_headers()
+                    else:
+                        self.reply(200, raw, mime, etag=tag)
                 return
             if path == "/api/mcp/oauth/callback":
                 if self.same_origin():
@@ -1435,7 +1475,7 @@ def early_exits(parser: argparse.ArgumentParser) -> None:
     raise SystemExit(0)
 
 
-def main(*, desktop: bool = False):
+def main(*, desktop: bool = False, window=None):
     from .hidden_console import install as hide_child_consoles
     hide_child_consoles()  # Windows GUI launches: no terminal windows for git, npm, MCP servers...
     parser = argparse.ArgumentParser(description="Dikdik — Small name. Serious intelligence.",
@@ -1552,7 +1592,7 @@ def main(*, desktop: bool = False):
         if args.desktop:
             from .desktop import run as run_desktop
             try:
-                run_desktop(server, link, data, webview)
+                run_desktop(server, link, data, webview, window=window)
             except Exception as exc:
                 parser.error(f"The desktop window could not start: {exc}. See docs/DESKTOP.md for renderer setup.")
         else:

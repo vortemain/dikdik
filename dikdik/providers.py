@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import json
 import socket
+import ssl
 import threading
 import urllib.error
 import urllib.request
@@ -13,6 +14,7 @@ from urllib.parse import urlsplit
 from . import anthropic_messages
 from .agent import context_size
 from .model_config import ModelConfig, from_environment
+from .logs import redact
 from .model_errors import ProviderError
 
 
@@ -29,14 +31,37 @@ def out_of_credit(message) -> bool:
     return isinstance(message, str) and any(phrase in message.lower() for phrase in ("credit balance is too low", "insufficient credit"))
 
 
-def response_failure(data: dict, status: int | None = None) -> ProviderError | None:
-    """Classify an HTTP-200/SSE error without retaining provider messages/metadata."""
+DETAIL_LIMIT = 500
+
+
+def provider_reason(error, secret: str | None = None) -> str | None:
+    """The provider's own error message, bounded to one line with credentials masked, so a refused
+    request can be diagnosed. Metadata and other fields are never kept."""
+    message = error.get("message") if isinstance(error, dict) else None
+    if not isinstance(message, str) or not message.strip():
+        return None
+    if secret and len(secret) >= 4:
+        message = message.replace(secret, "[REDACTED]")
+    message = redact(" ".join(message.split()))
+    return message[:DETAIL_LIMIT - 1] + "…" if len(message) > DETAIL_LIMIT else message
+
+
+def _error_object(data):
+    """Gemini's OpenAI-compatible endpoint wraps its error body in a one-item list."""
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+        return data[0]
+    return data
+
+
+def response_failure(data: dict, status: int | None = None, secret: str | None = None) -> ProviderError | None:
+    """Classify an HTTP-200/SSE error, keeping only a redacted, bounded provider reason."""
     choices = data.get("choices") or []
     error = data.get("error")
     if not error and isinstance(choices, list):
         error = next((c.get("error") for c in choices if isinstance(c, dict) and c.get("error")), None)
     if not error:
         return None
+    reason = provider_reason(error, secret)
     error = error if isinstance(error, dict) else {}
     metadata = error.get("metadata") if isinstance(error.get("metadata"), dict) else {}
     kind = metadata.get("error_type") or error.get("error_type") or error.get("type") or error.get("code")
@@ -55,17 +80,27 @@ def response_failure(data: dict, status: int | None = None) -> ProviderError | N
     if category is None:
         category = {400: "bad_request", 401: "authentication", 402: "quota", 403: "authentication",
                     404: "not_found", 408: "timeout", 422: "bad_request", 429: "rate_limit"}.get(code, "provider")
-    return ProviderError(category, status=code, usage=usage_breakdown(data))
+    return ProviderError(category, status=code, usage=usage_breakdown(data), detail=reason)
 
 
-def provider_failure(exc: BaseException) -> ProviderError:
+def provider_failure(exc: BaseException, secret: str | None = None) -> ProviderError:
+    """The public failure; for an HTTP error it also keeps the provider's redacted reason."""
+    if not isinstance(exc, urllib.error.HTTPError):
+        return _failure(exc, {})
+    try:
+        detail = _error_object(json.loads(exc.read(4096) or b"{}"))
+    except (ValueError, OSError):
+        detail = {}
+    detail = detail if isinstance(detail, dict) else {}
+    failure = _failure(exc, detail)
+    failure.detail = provider_reason(detail.get("error"), secret)
+    return failure
+
+
+def _failure(exc: BaseException, detail: dict) -> ProviderError:
     if isinstance(exc, urllib.error.HTTPError):
         code = exc.code
-        try:
-            detail = json.loads(exc.read(4096) or b"{}")
-        except (ValueError, OSError):
-            detail = {}
-        classified = response_failure(detail, code) if isinstance(detail, dict) else None
+        classified = response_failure(detail, code)
         if classified and classified.kind not in {"bad_request", "provider", "rate_limit", "authentication", "not_found"}:
             return classified
         if code == 402:
@@ -94,7 +129,7 @@ def provider_failure(exc: BaseException) -> ProviderError:
     return ProviderError("unreachable", "Could not reach the model provider. Check the endpoint and your connection")
 
 
-def _assemble(lines, on_text) -> dict:
+def _assemble(lines, on_text, secret: str | None = None) -> dict:
     """Rebuild one chat-completions response from its streamed chunks."""
     content, reasoning, calls, finish, usage, size = "", "", {}, None, None, 0
     details, semantic_size = [], 0
@@ -114,7 +149,7 @@ def _assemble(lines, on_text) -> dict:
             continue
         if not isinstance(chunk, dict):
             continue
-        failure = response_failure(chunk)
+        failure = response_failure(chunk, secret=secret)
         if failure:
             raise failure
         if isinstance(chunk.get("usage"), dict):
@@ -234,6 +269,21 @@ def prompt_cache_key(config: ModelConfig, messages: list[dict], tools: list[dict
     return "dikdik-" + hashlib.sha256(json.dumps([config.model, system, names]).encode()).hexdigest()[:32]
 
 
+_TLS: list[ssl.SSLContext] = []
+_TLS_LOCK = threading.Lock()
+
+
+def tls_context() -> ssl.SSLContext:
+    """One verifying client context for the process: building one loads the system
+    certificate store, which took about 0.3 s on every model request on Windows."""
+    with _TLS_LOCK:
+        if not _TLS:
+            context = ssl.create_default_context()
+            context.set_alpn_protocols(["http/1.1"])
+            _TLS.append(context)
+        return _TLS[0]
+
+
 def chat_completion(messages: list[dict], tools: list[dict] | None = None, max_tokens: int = 4096, config: ModelConfig | None = None,
                     on_text: Callable[[str], None] | None = None, cancel=None) -> dict:
     """A cancellable model request. Stop releases the task even while a provider is
@@ -323,7 +373,9 @@ def _chat_completion(messages, tools=None, max_tokens=4096, config=None, on_text
             def https_open(self, req):
                 return self.do_open(tracked(http.client.HTTPSConnection), req, context=self._context)
 
-        handlers.extend([HTTP(), HTTPS()])
+        handlers.extend([HTTP(), HTTPS(context=tls_context())])
+    else:
+        handlers.append(urllib.request.HTTPSHandler(context=tls_context()))
     options = config.options or {}
     if context_size(messages) > (options.get("context_limit_bytes") or 128000):  # attached images count as a fixed weight
         raise ProviderError("context_length", "Model context exceeds the configured limit; use a smaller approved workspace or increase the profile's context limit")
@@ -353,17 +405,17 @@ def _chat_completion(messages, tools=None, max_tokens=4096, config=None, on_text
                 if on_response:
                     on_response(response)
                 if "text/event-stream" in response.headers.get("Content-Type", ""):
-                    return _assemble(response, on_text)
+                    return _assemble(response, on_text, config.key)
                 raw = response.read(RESPONSE_LIMIT + 1)  # the provider ignored "stream"
-                return _parse(raw)
+                return _parse(raw, config.key)
         except urllib.error.HTTPError as exc:
             if exc.code not in {400, 404, 415, 422}:
-                raise provider_failure(exc) from None
+                raise provider_failure(exc, config.key) from None
             # Some compatible servers reject streaming options; fall through to a plain request.
         except http.client.HTTPException:
             raise ProviderError("stream_interrupted") from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
-            raise provider_failure(exc) from None
+            raise provider_failure(exc, config.key) from None
     try:
         if check:
             check()
@@ -377,11 +429,11 @@ def _chat_completion(messages, tools=None, max_tokens=4096, config=None, on_text
     except ProviderError:
         raise
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-        raise provider_failure(exc) from None
-    return _parse(raw)
+        raise provider_failure(exc, config.key) from None
+    return _parse(raw, config.key)
 
 
-def _parse(raw: bytes) -> dict:
+def _parse(raw: bytes, secret: str | None = None) -> dict:
     if len(raw) > RESPONSE_LIMIT:
         raise ProviderError("response_limit", "Provider response exceeds limit")
     try:
@@ -390,7 +442,7 @@ def _parse(raw: bytes) -> dict:
         raise ProviderError("protocol", "Provider did not return JSON", validation="envelope") from None
     if not isinstance(data, dict):
         raise ProviderError("protocol", "Provider did not return a JSON object", validation="envelope")
-    failure = response_failure(data)
+    failure = response_failure(data, secret=secret)
     if failure:
         raise failure
     return data

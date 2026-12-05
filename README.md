@@ -50,14 +50,14 @@ For the Python command line and browser interface (**Python 3.13 or newer**), do
 and `SHA256SUMS.txt` from the same release, verify the checksum, then install:
 
 ```bash
-python -m pip install ./dikdik-0.8.2-py3-none-any.whl
+python -m pip install ./dikdik-0.9.0-py3-none-any.whl
 dikdik --version
 dikdik /path/to/a-project-folder
 ```
 
 Dikdik opens at **http://127.0.0.1:8787** and signs you in automatically. Use `--no-browser`
 to start without opening a tab, and **Ctrl+C** to stop the server. For the desktop window from a
-wheel, install `"dikdik-0.8.2-py3-none-any.whl[desktop]"` and run `dikdik-desktop`. From a source
+wheel, install `"dikdik-0.9.0-py3-none-any.whl[desktop]"` and run `dikdik-desktop`. From a source
 checkout, `python -m pip install -e ".[desktop]"`, then double-click **Dikdik.pyw** on Windows.
 [Desktop setup →](docs/DESKTOP.md) · [Download verification →](docs/RELEASING.md)
 
@@ -86,7 +86,7 @@ files it creates, and it is listed from every project.
 | | What it does |
 | --- | --- |
 | **Researches before answering** | Questions about companies, people, products, recent events, statistics, or health, legal and financial specifics are searched with several queries; the best sources are read, cross-checked and cited. |
-| **Web search with no key** | Uses DuckDuckGo (then Wikipedia) out of the box; a connected Tavily key is used first. Pages are read with `web_fetch`. |
+| **Web search with nothing to set up** | Dikdik Search answers searches and reads hard pages out of the box; an optional Tavily key is tried first, and your own SearXNG or Firecrawl can be added under Advanced. A failing service is skipped quietly ([Web research](docs/WEB_RESEARCH.md)). Pages are read with `web_fetch`. |
 | **Searches the literature** | `literature_search` finds papers in OpenAlex (every field), PubMed (medicine and health, with abstracts and filters for reviews and trials) and arXiv, and checks DOIs with Crossref so invented references are caught. No key needed. |
 | **For every kind of user** | Clinicians get answers from current guidelines with doses, adjustments and red flags; researchers get supervisor-level advice on design and statistics with real citations; teachers get ready-to-use lessons, exercises and marking schemes. |
 | **Teaches like a tutor** | Intuition first, every symbol defined, worked examples with numbers, common mistakes and a practice question. Formulas are typeset (KaTeX). |
@@ -184,6 +184,7 @@ Keep credentials out of source files and committed configuration.
 | [Planning](docs/PLANNING.md) | Plan conversations, checklists and building a reviewed plan. |
 | [Models](docs/MODEL_DISCOVERY.md) | Connections, model discovery, profiles and provider setup. |
 | [Nebius and Tavily](docs/NEBIUS_TAVILY.md) | Nebius Token Factory models and Tavily web research. |
+| [Web research](docs/WEB_RESEARCH.md) | Dikdik Search, Tavily, SearXNG and Firecrawl: order, fallback and privacy. |
 | [Reliability](docs/MODEL_RELIABILITY.md) | Provider errors, response recovery, context continuity and verification. |
 | [Browser](docs/BROWSER.md) | Browser setup, captures, permissions and network boundaries. |
 | [Conversation formatting](docs/CONVERSATION_FORMATTING.md) | Markdown, tables, charts, diagrams and design previews. |

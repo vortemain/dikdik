@@ -335,11 +335,14 @@
           <button id="apply-commit" class="small" type="button" hidden><svg class="i"><use href="#i-check"/></svg>Commit…</button>
           <button id="apply" class="primary small" type="button"><svg class="i"><use href="#i-download"/></svg><span id="apply-label">Apply to workspace</span></button>
         </div>
-        <div id="review-controls" role="group" aria-label="Changed files" hidden></div>
+        <div id="review-controls" hidden></div>
         <p id="review-note">Run a task to produce a real diff.</p>
         <div class="diff-view">
           <div class="code-block">
             <div class="code-head"><h3 id="selected-file" hidden></h3>
+              <span id="review-position" class="review-position" hidden></span>
+              <button id="review-prev" class="ghost icon review-step" type="button" aria-label="Previous file" title="Previous file" hidden><svg class="i"><use href="#i-chevron"/></svg></button>
+              <button id="review-next" class="ghost icon review-step" type="button" aria-label="Next file" title="Next file" hidden><svg class="i"><use href="#i-chevron"/></svg></button>
               <div id="diff-mode" class="segmented" role="group" aria-label="View" hidden>
                 <button type="button" data-mode="diff" aria-pressed="true" title="Unified diff">Diff</button>
                 <button type="button" data-mode="split" aria-pressed="false" title="Old and new side by side">Split</button>
@@ -477,6 +480,7 @@
       <h2 id="settings-title">Settings</h2>
       <button class="settings-tab" type="button" role="tab" data-pane="general" aria-selected="true"><svg class="i"><use href="#i-sun"/></svg>General</button>
       <button class="settings-tab" type="button" role="tab" data-pane="models" aria-selected="false"><img class="dikdik-logo" src="/icon.svg" alt="">Models</button>
+      <button class="settings-tab" type="button" role="tab" data-pane="research" aria-selected="false"><svg class="i"><use href="#i-globe"/></svg>Web research</button>
       <button class="settings-tab" type="button" role="tab" data-pane="git" aria-selected="false"><svg class="i"><use href="#i-branch"/></svg>Git</button>
       <button class="settings-tab" type="button" role="tab" data-pane="agents" aria-selected="false"><svg class="i"><use href="#i-sparkle"/></svg>Agents</button>
       <button class="settings-tab" type="button" role="tab" data-pane="secrets" aria-selected="false"><svg class="i"><use href="#i-key"/></svg>API keys</button>
@@ -546,6 +550,7 @@
         </form>
         <ol id="agent-list" class="m4-list"></ol>
       </section>
+      <section class="settings-pane" data-pane="research" role="tabpanel" hidden><div id="panel-research" class="research-pane"></div></section>
       <section class="settings-pane" data-pane="secrets" role="tabpanel" hidden><div id="panel-secrets" class="m4-panel-mount"></div></section>
       <section class="settings-pane" data-pane="skills" role="tabpanel" hidden>
         <p class="lead">Reusable guidance the agent reads at the start of every task: conventions, how to run things, what to avoid. Project skills live in <code>.dikdik/skills/</code>; personal ones stay on this machine.</p>

@@ -58,7 +58,7 @@ test("consecutive reads fold into one readable line", () => {
   expect(groupTitle(Array.from({ length: 6 }, () => read("docs/proposal.docx")))).toBe("Read 6 sections of proposal.docx");
   expect(groupTitle([read("a.py"), read("b.py"), read("c.py"), read("d.py")])).toBe("Read 4 files");
   expect(groupTitle([read("a.py"), { verb: "Searched", target: "add" }, { verb: "Searched", target: "sub" }])).toBe("Read a.py, searched twice");
-  expect(groupTitle([{ verb: "Fetched page", target: "https://a" }, { verb: "Fetched page", target: "https://b" }])).toBe("Fetched 2 pages");
+  expect(groupTitle([{ verb: "Read page", target: "https://a" }, { verb: "Read page", target: "https://b" }])).toBe("Read 2 pages");
   expect(groupable("Read") && groupable("Searched")).toBe(true);
   expect(groupable("Edited") || groupable("Ran")).toBe(false);
 });
@@ -81,6 +81,13 @@ test("per-turn cost separates cached from fresh tokens and counts compactions", 
   expect(turnCostText(current)).toBe("800 tokens · 1 model call");
   expect(turnCost([ev("running", 1)])).toBeNull();
   expect(compactTokens(1_250_000)).toBe("1.25M");
+});
+
+test("a provider that cached nothing across repeated calls is named in the cost line", () => {
+  const call = (seq: number) => ev("agent_model", seq, { phase: "end", usage: { input_tokens: 9000, output_tokens: 100 } });
+  expect(turnCostText(turnCost([ev("running", 1), call(2), call(3), call(4)])))
+    .toBe("27.3k tokens · nothing cached by this provider · 3 model calls");
+  expect(turnCostText(turnCost([ev("running", 1), call(2), call(3)]))).toBe("18.2k tokens · 2 model calls");
 });
 
 test("messages typed during a run show whether they were read mid-run or sent afterwards", () => {

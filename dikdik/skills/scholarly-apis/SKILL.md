@@ -13,8 +13,8 @@ triggers: "openalex, crossref, pubmed api, e-utilities, bulk literature, systema
 these recipes when you need more than it offers — more than one page of results,
 filters it lacks, every record for a screening table, or counts to report. All three
 services are free, need no key and return JSON that `web_fetch` reads. `web_fetch`
-returns the body as `text`, at most 20,000 characters (`truncated` is true past that),
-so ask for small pages and only the fields you need.
+returns a JSON body as `text`, at most 20,000 characters (`truncated` is true past that,
+with `next_offset` for the rest), so ask for small pages and only the fields you need.
 
 ## Choose the source
 

@@ -49,8 +49,35 @@ class HTTPTests(unittest.TestCase):
                 status, headers, content = self.call("GET", path, auth=False)
                 self.assertEqual(status, 200)
                 self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
-                self.assertEqual(headers["Cache-Control"], "no-store")
+                self.assertEqual(headers["Cache-Control"], "no-store" if path == "/" else "no-cache")
                 self.assertTrue(content)
+
+    def test_icon_assets_are_found_on_request_and_nothing_else_is(self):
+        web = Path(self.temp.name) / "web"
+        (web / "assets" / "files").mkdir(parents=True)
+        (web / "assets" / "files" / "added-later.svg").write_text("<svg/>", encoding="utf-8")
+        (web / "assets" / "files" / "notes.txt").write_text("no", encoding="utf-8")
+        (web / "secret.svg").write_text("<svg/>", encoding="utf-8")
+        with patch("dikdik.server.WEB", web):
+            status, headers, content = self.call("GET", "/assets/files/added-later.svg", auth=False)
+            self.assertEqual((status, headers["Content-Type"], content), (200, "image/svg+xml", b"<svg/>"))
+            for path in ["/assets/files/notes.txt", "/assets/files/missing.svg", "/assets/files/%2E%2E/secret.svg",
+                         "/assets/../secret.svg", "/assets/files/sub/added-later.svg", "/assets/secret.svg"]:
+                with self.subTest(path=path):
+                    self.assertEqual(self.call("GET", path, auth=False)[0], 404)
+
+    def test_unchanged_static_files_are_revalidated_not_downloaded_again(self):
+        status, headers, content = self.call("GET", "/app.js", auth=False)
+        self.assertEqual(status, 200)
+        tag = headers["ETag"]
+        status, again, empty = self.call("GET", "/app.js", auth=False, headers={"If-None-Match": tag})
+        self.assertEqual(status, 304)
+        self.assertEqual(empty, b"")
+        self.assertEqual(again["ETag"], tag)
+        self.assertEqual(again["Cache-Control"], "no-cache")
+        status, _, fresh = self.call("GET", "/app.js", auth=False, headers={"If-None-Match": '"stale"'})
+        self.assertEqual((status, fresh), (200, content))
+        self.assertNotIn("ETag", self.call("GET", "/", auth=False)[1])
 
     def test_api_needs_token(self):
         self.assertEqual(self.call("GET", "/api/project", auth=False)[0], 401)

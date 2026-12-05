@@ -364,7 +364,7 @@ def preview(root, command, cancel, *, path="/", actions=None, expect_text="", sa
         # What the page said and sent during the run: console errors and the data forms posted.
         console = sessions.execute("preview", "console", {"level": "warning", "limit": 20}, cancel).get("console", [])
         sent = sessions.execute("preview", "network", {"only_sent": True, "limit": 10}, cancel).get("network", [])
-        compact_views = [{**view, "text": view.get("text", "")[:2000], "elements": view.get("elements", [])[:20]} for view in views]
+        compact_views = _compact_views(views)
         # A 500 page or a script error is explained in the dev server's own console, not the page.
         broken = any(view.get("runtime_errors") or any(e.get("status", 0) >= 500 for e in view.get("http_errors", [])) for view in views)
         server_output = ((live.output() if reused else shells.poll(started["id"]).get("output", "")[-4000:]) if broken else "")
@@ -400,3 +400,24 @@ def preview(root, command, cancel, *, path="/", actions=None, expect_text="", sa
                 live.adopt(shells, started["id"], port, command, root, path)
             elif shells is not None:
                 shells.close()
+
+
+SAME_AS_FIRST = "(same as the first view)"
+
+
+def _compact_views(views: list[dict]) -> list[dict]:
+    """Views as the model reads them: bounded page text and controls, and each later width
+    (mobile, dark) says "same" instead of repeating the first view's text or control list."""
+    out = []
+    for index, view in enumerate(views):
+        text, elements = view.get("text", "")[:2000], view.get("elements", [])[:20]
+        if index and out:
+            first = views[0]
+            if text and text == first.get("text", "")[:2000]:
+                text = SAME_AS_FIRST
+            if elements and elements == first.get("elements", [])[:20]:
+                view = {key: value for key, value in view.items() if key != "elements"}
+                out.append({**view, "text": text, "elements_same_as_first": True})
+                continue
+        out.append({**view, "text": text, "elements": elements})
+    return out
