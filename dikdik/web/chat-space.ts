@@ -89,7 +89,7 @@ export function toolTimings(events: TaskEvent[]): Map<number, ToolTiming> {
   return out;
 }
 
-const READ_VERBS = new Set(["Read", "Searched", "Listed files", "Fetched page", "Searched the web", "Looked up"]);
+const READ_VERBS = new Set(["Read", "Searched", "Listed files", "Read page", "Searched the web", "Searched the literature", "Searched past conversations", "Looked up"]);
 /** Reads, searches and lookups fold together; edits, commands and checks stay one row each. */
 export function groupable(verb: string): boolean { return READ_VERBS.has(verb); }
 
@@ -108,16 +108,21 @@ function phrase(verb: string, targets: string[]): string {
   const count = targets.length, unique = new Set(targets.filter(Boolean));
   const name = (target: string) => target.split(/[\\/]/).pop() || target;
   const times = (n: number) => n === 1 ? "once" : n === 2 ? "twice" : `${n} times`;
+  const files = (word: string) => count === 1 ? `${word} ${name(targets[0] ?? "") || "1 file"}` : `${word} ${unique.size || count} file${(unique.size || count) === 1 ? "" : "s"}`;
   if (verb === "Read") {
     if (count === 1) return `read ${name(targets[0] ?? "") || "1 file"}`;
     if (unique.size === 1) return `read ${count} sections of ${name([...unique][0]!)}`;
     return `read ${count} ${unique.size === count ? "files" : "sections"}`;
   }
+  if (verb === "Created") return files("created");
+  if (verb === "Edited") return files("edited");
+  if (verb === "Ran") return count === 1 ? "ran a command" : `ran ${count} commands`;
   if (verb === "Searched") return `searched ${times(count)}`;
   if (verb === "Listed files") return count === 1 ? "listed files" : `listed files ${times(count)}`;
-  if (verb === "Fetched page") return count === 1 ? "fetched 1 page" : `fetched ${count} pages`;
+  if (verb === "Read page") return count === 1 ? "read 1 page" : `read ${count} pages`;
   if (verb === "Searched the web") return `searched the web ${times(count)}`;
-  return `${verb.toLowerCase()} ${times(count)}`;
+  const lower = verb.charAt(0).toLowerCase() + verb.slice(1);
+  return count === 1 ? lower : `${lower} ${times(count)}`;
 }
 
 // --- cost meter ------------------------------------------------------------------

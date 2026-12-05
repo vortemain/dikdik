@@ -6,32 +6,124 @@
 import { make, icon } from "./dom";
 import { codeBlock, languageFor, looksLikeDiff, safePageLink } from "./code-render";
 import { codeLanguage, isCodeTool, type ChatMessage, type ChecklistItem } from "./contracts";
+import { shortenDir, splitPath } from "./organise";
 
-export interface StepLabel { icon: string; title: string; arg: string }
+/** `title` is the finished wording ("Read", "Previewed the app"); `active` is shown while the step runs;
+ *  `shown` replaces `arg` on screen when the raw value is long (a URL's site, a document's name); `dir` follows a file name, dimmed. */
+export interface StepLabel { icon: string; title: string; arg: string; active?: string; shown?: string; dir?: string }
 
-export const TOOL_LABELS: Record<string, [string, string, string]> = {
-  read_file: ["file", "Read", "path"],
-  list_files: ["list", "Listed files", "query"],
-  search_text: ["search", "Searched", "text"],
-  edit_file: ["pencil", "Edited", "path"],
-  create_file: ["file-plus", "Created", "path"],
-  run_tests: ["terminal", "Ran checks", ""],
-  run_command: ["terminal", "Ran", "command"],
-  run_code: ["terminal", "Ran code", ""],
-  run_python: ["terminal", "Ran code", ""],
-  finish: ["flag", "Finished", ""],
-  task_tracker: ["list", "Updated the task list", ""],
-  write_plan: ["pencil", "Wrote the plan", ""],
-  read_plan: ["book", "Read the plan", ""],
-  browse_url: ["globe", "Opened", "url"],
-  web_search: ["search", "Searched the web", "query"],
-  web_fetch: ["globe", "Fetched page", "url"],
-  read_document: ["file", "Read", "path"],
-  read_image: ["eye", "Read", "path"],
-  statistics: ["grid", "Analysed", "path"],
-  literature_search: ["search", "Searched", "query"],
-  save_notes: ["pencil", "Saved notes", ""],
+type ArgFormat = "line" | "site" | "name" | "route" | "path";
+/** icon, finished wording, wording while running, argument keys to try, how to show the argument. */
+type ToolLabel = [string, string, string, string[]?, ArgFormat?];
+
+export const TOOL_LABELS: Record<string, ToolLabel> = {
+  read_file: ["file", "Read", "Reading", ["path"], "path"],
+  list_files: ["list", "Listed files", "Listing files", ["query", "path", "pattern"]],
+  search_text: ["search", "Searched", "Searching", ["query", "text", "pattern"]],
+  edit_file: ["pencil", "Edited", "Editing", ["path"], "path"],
+  create_file: ["file-plus", "Created", "Creating", ["path"], "path"],
+  parallel_edit: ["pencil", "Edited files", "Editing files"],
+  run_tests: ["terminal", "Ran checks", "Running checks"],
+  run_command: ["terminal", "Ran", "Running", ["command"], "line"],
+  command_process: ["terminal", "Checked a running command", "Checking a running command", ["action"]],
+  run_code: ["terminal", "Ran code", "Running code"],
+  run_python: ["terminal", "Ran code", "Running code"],
+  finish: ["flag", "Finished", "Finishing"],
+  task_tracker: ["list", "Updated the task list", "Updating the task list"],
+  write_plan: ["pencil", "Wrote the plan", "Writing the plan"],
+  read_plan: ["book", "Read the plan", "Reading the plan"],
+  read_skill: ["book", "Read skill", "Reading skill", ["name"]],
+  memory: ["book", "Updated memory", "Updating memory", ["action"]],
+  session_search: ["search", "Searched past conversations", "Searching past conversations", ["query"]],
+  web_search: ["search", "Searched the web", "Searching the web", ["query"]],
+  web_fetch: ["globe", "Read page", "Reading page", ["url"], "site"],
+  browse_url: ["globe", "Opened", "Opening", ["url"], "site"],
+  literature_search: ["book", "Searched the literature", "Searching the literature", ["query"]],
+  read_document: ["file", "Read", "Reading document", ["path"], "name"],
+  read_image: ["eye", "Viewed image", "Viewing image", ["path"], "name"],
+  create_document: ["file-plus", "Created document", "Creating document", ["path", "filename", "title"], "name"],
+  statistics: ["chart", "Analysed", "Analysing", ["path"], "name"],
+  analyze_data: ["chart", "Analysed data", "Analysing data", ["path"], "name"],
+  save_notes: ["pencil", "Saved notes", "Saving notes"],
+  preview_app: ["eye", "Previewed the app", "Previewing the app", ["path"], "route"],
+  browser_navigate: ["globe", "Opened page", "Opening page", ["url"], "site"],
+  browser_click: ["target", "Clicked", "Clicking", ["text", "label", "selector", "role"]],
+  browser_type: ["pencil", "Typed into the page", "Typing into the page", ["label", "selector"]],
+  browser_fill: ["pencil", "Filled in a field", "Filling in a field", ["label", "selector"]],
+  browser_select: ["list", "Chose an option", "Choosing an option", ["label", "selector"]],
+  browser_press: ["command", "Pressed", "Pressing", ["key"]],
+  browser_hover: ["target", "Hovered", "Hovering", ["text", "label", "selector"]],
+  browser_drag: ["target", "Dragged", "Dragging", ["selector"]],
+  browser_scroll: ["list", "Scrolled the page", "Scrolling the page"],
+  browser_wait: ["clock", "Waited for the page", "Waiting for the page", ["text", "selector"]],
+  browser_resize: ["grid", "Resized the page", "Resizing the page"],
+  browser_screenshot: ["eye", "Took a screenshot", "Taking a screenshot"],
+  browser_snapshot: ["eye", "Read the page", "Reading the page"],
+  browser_inspect: ["search", "Inspected the page", "Inspecting the page", ["selector"]],
+  browser_check: ["check", "Checked the page", "Checking the page", ["path", "url"], "route"],
+  browser_console: ["terminal", "Read the console", "Reading the console"],
+  browser_network: ["activity", "Checked network requests", "Checking network requests"],
+  browser_evaluate: ["code", "Ran a script in the page", "Running a script in the page"],
+  delegate: ["sparkle", "Delegated", "Delegating", ["agent"]],
+  environment_check: ["cpu", "Checked the environment", "Checking the environment", ["tool"]],
+  security_scan: ["shield", "Ran a security scan", "Running a security scan"],
+  quality_check: ["check", "Ran quality checks", "Running quality checks"],
+  release_gate: ["flag", "Checked release readiness", "Checking release readiness"],
+  record_requirements: ["list", "Recorded requirements", "Recording requirements"],
+  record_decision: ["book", "Recorded a decision", "Recording a decision", ["title"]],
+  ask_question: ["chat", "Asked a question", "Asking a question", ["question"], "line"],
+  request_secret: ["key", "Asked for a secret", "Asking for a secret", ["name"]],
 };
+
+/** "command_process" → "Command process"; "fetchURL" → "Fetch URL". */
+export function humanizeTool(name: string): string {
+  const words = name.replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.]+/g, " ").trim().replace(/\s+/g, " ");
+  if (!words) return "Tool";
+  return words.charAt(0).toUpperCase() + words.slice(1).toLowerCase().replace(/\b(url|api|id|sql|pdf|csv|json|html|http)\b/g, word => word.toUpperCase());
+}
+
+function formatArg(value: string, format: ArgFormat | undefined): string {
+  if (format === "line") {
+    const line = value.split("\n").find(text => text.trim()) ?? "";
+    return line.length > 120 ? `${line.slice(0, 120)}…` : line;
+  }
+  if (format === "name") return value.split(/[\\/]/).pop() || value;
+  if (format === "route") return value === "/" ? "" : value;
+  if (format === "site") {
+    try {
+      const url = new URL(value), path = url.pathname.replace(/\/$/, "");
+      const site = url.hostname.replace(/^www\./, "");
+      return path ? `${site}${path.length > 40 ? `${path.slice(0, 40)}…` : path}` : site;
+    } catch { return value; }
+  }
+  return value;
+}
+
+/** The label for a tool call by name and arguments; unknown tools get their name in words. */
+export function toolLabel(name: string, details: unknown): StepLabel {
+  if (name.startsWith("mcp__")) {
+    const [, server = "", tool = ""] = name.split("__");
+    const title = `${humanizeTool(tool)} · ${server}`;
+    return { icon: "plug", title, arg: "", active: title };
+  }
+  if (isCodeTool(name)) {
+    const lines = detailField(details, "code").split("\n").filter(line => line.trim()).length;
+    const language = codeLanguage(name, details).label;
+    return { icon: "terminal", title: `Ran ${language}`, arg: lines ? `${lines} line${lines === 1 ? "" : "s"}` : "", active: `Running ${language}` };
+  }
+  const known = TOOL_LABELS[name];
+  if (!known) { const title = humanizeTool(name); return { icon: "terminal", title, arg: "", active: title }; }
+  const [iconName, title, active, keys = [], format] = known;
+  let arg = "";
+  for (const key of keys) { arg = detailField(details, key); if (arg) break; }
+  const shown = arg ? formatArg(arg, format) : "";
+  const label: StepLabel = { icon: iconName, title, arg: format === "route" ? shown : arg, active };
+  if (format === "path" && arg.includes("/")) {
+    const { name, dir } = splitPath(arg);
+    label.shown = name; label.dir = shortenDir(dir, 32);
+  } else if (shown !== label.arg) label.shown = shown;
+  return label;
+}
 
 // Deps that only app.ts can supply (they close over app state/imports).
 export interface ChatWidgetDeps {
@@ -54,22 +146,8 @@ export function toolName(msg: ChatMessage): string {
 export function stepLabel(msg: ChatMessage): StepLabel {
   const details = msg.details;
   switch (msg.kind) {
-    case "agent_tool_call": {
-      const name = toolName(msg);
-      if (name.startsWith("mcp__")) {
-        const [, server = "", tool = ""] = name.split("__");
-        return { icon: "plug", title: `${server} · ${tool}`, arg: "" };
-      }
-      if (isCodeTool(name)) {
-        const lines = detailField(details, "code").split("\n").filter(line => line.trim()).length;
-        return { icon: "terminal", title: `Ran ${codeLanguage(name, details).label}`, arg: lines ? `${lines} line${lines === 1 ? "" : "s"}` : "" };
-      }
-      const known = TOOL_LABELS[name];
-      if (!known) return { icon: "terminal", title: name || "Tool", arg: "" };
-      const arg = known[2] ? detailField(details, known[2]) || detailField(details, "query") || detailField(details, "pattern") : "";
-      return { icon: known[0], title: known[1], arg };
-    }
-    case "agent_tool_result": return { icon: msg.state === "tool_failed" ? "alert" : "terminal", title: `${msg.state === "tool_failed" ? "Agent error" : "Output"} · ${toolName(msg)}`, arg: (msg.body ?? "").split("\n")[0] ?? "" };
+    case "agent_tool_call": return toolLabel(toolName(msg), details);
+    case "agent_tool_result": return { icon: msg.state === "tool_failed" ? "alert" : "terminal", title: `${msg.state === "tool_failed" ? "Failed" : "Output"} · ${toolLabel(toolName(msg), undefined).title}`, arg: (msg.body ?? "").split("\n")[0] ?? "" };
     case "inspected": return { icon: "folder", title: "Inspected repository", arg: detailField(details, "file_count") ? `${detailField(details, "file_count")} files` : "" };
     case "execution": return { icon: "terminal", title: "Running tests", arg: detailField(details, "command") };
     case "syntax": return { icon: detailField(details, "status") === "passed" ? "check" : "alert", title: msg.title ?? "Syntax check", arg: detailField(details, "status") };

@@ -22,7 +22,7 @@ test("a run_code step and its result read like a command's", () => {
                              observation: { status: "failed", exit_code: 1, language: "go", phase: "build", output: "undefined: x", changed_files: [], rejected_changes: [] } }),
   ], "Work");
   const call = messages.find(m => m.kind === "agent_tool_call")!;
-  expect(stepLabel(call)).toEqual({ icon: "terminal", title: "Ran Go", arg: "2 lines" });
+  expect(stepLabel(call)).toEqual({ icon: "terminal", title: "Ran Go", arg: "2 lines", active: "Running Go" });
   expect(observationText("run_code", { status: "passed", exit_code: 0, language: "javascript", tool_calls: 2, output: "42", changed_files: [], rejected_changes: [] }))
     .toBe("exit 0 · passed · JavaScript · 2 tool calls\n\n42");
   expect(observationText("run_code", { status: "failed", exit_code: 1, language: "go", phase: "build", output: "undefined: x" }))
