@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.9.0 — 2026-12-05
+
+Cheaper requests, faster opening, web research:
+- Smaller model requests: rarely used tools are listed by name behind `load_tools`
+  until needed; simple requests skip always-on skill bodies; passing check logs are
+  cut to their last 1,500 characters; identical rereads become a pointer; web pages
+  are sent as main content, 8,000 characters at a time, and old pages shrink. The
+  turn cost line says when a provider cached nothing.
+- Faster opening and switching: no transcript parse or unindexed event scan at
+  startup, the desktop window opens before the server imports, bundled files are
+  revalidated by ETag, and projects warm their file cache in the background.
+- Web research (ADR-011): Settings → Web research with Dikdik Search (on by default,
+  `DIKDIK_SEARCH_URL=off` turns it off), SearXNG, Firecrawl or Tavily.
+- The agent chooses how to verify (ADR-010): no forced browser preview; edited
+  tests are kept and listed for review; replies drop missing-test paragraphs and
+  the result card folds checks into a Checks section.
+- The Changes panel shows one diff at a time with a file list and filter; tool steps
+  in chat show plain running/done labels.
+- Fixed: Gemini HTTP 400 after parallel tool calls (placeholder thought signature).
+
 ## 0.8.2 — 2026-12-01
 
 Big projects, opened instantly:
