@@ -78,7 +78,7 @@ class NewProjectTests(unittest.TestCase):
     def test_an_empty_project_always_gets_the_new_app_guidance(self):
         names = [row["id"] for row in _route_skills(self.rows, "make me something nice", "agent", new_project=True)]
         self.assertIn("new-app", names)
-        self.assertIn("ui-ux-design", names)
+        self.assertNotIn("browser-verification", names)  # design skills load by their triggers, or on demand
 
     def test_an_existing_project_does_not(self):
         names = [row["id"] for row in _route_skills(self.rows, "fix the login bug", "agent", new_project=False)]

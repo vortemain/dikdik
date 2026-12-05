@@ -76,15 +76,14 @@ class WorkflowOwnershipTests(unittest.TestCase):
         self.assertEqual(self.commands, [])
         self.assertEqual(self.checked, [])
 
-    def test_design_cannot_finish_on_tests_alone(self):
+    def test_the_model_decides_whether_a_design_change_needs_a_preview(self):
         result = self.run_script('Fix the navbar design', [
             call(1, 'edit_file', path='app.py', before='1', after='2'), call(2, 'run_tests'), call(3, 'finish')],
             preview=lambda *args: {'status': 'passed'}, budget=AgentBudget(max_model_calls=3))
-        self.assertEqual(result.state, 'paused')
-        self.assertFalse(result.tests_verified)
-        self.assertIn('preview_app', result.transcript['messages'][-1]['content'])
+        self.assertEqual(result.state, 'completed', result.error)
+        self.assertTrue(result.tests_verified)
 
-    def test_design_runs_preview_then_current_host_checks(self):
+    def test_a_preview_after_the_change_is_the_models_check(self):
         previews = []
         def preview(files, args):
             previews.append((files, args))
@@ -94,9 +93,9 @@ class WorkflowOwnershipTests(unittest.TestCase):
             call(2, 'preview_app', command='npm run dev -- --port {port}'),
             ModelResponse('Changed and checked desktop and mobile views.', [])], preview=preview)
         self.assertEqual(result.state, 'completed', result.error)
-        self.assertTrue(result.tests_verified)
+        self.assertFalse(result.tests_verified)  # honest: tests did not run
         self.assertEqual(previews[0][0]['app.py'], 'value = 2\n')
-        self.assertEqual(len(self.checked), 1)
+        self.assertEqual(len(self.checked), 0)
 
     def test_failed_preview_cannot_be_replaced_by_a_success_claim(self):
         result = self.run_script('Verify the responsive design', [
@@ -123,13 +122,14 @@ class WorkflowOwnershipTests(unittest.TestCase):
         self.assertEqual([check['kind'] for check in detect_local_checks(files)], ['npm_test'])
         self.assertEqual([check['kind'] for check in detect_local_checks(files, include_static=True)], ['npm_test', 'typecheck', 'lint', 'build'])
 
-    def test_screenshot_alone_does_not_verify_requested_interaction(self):
+    def test_screenshot_alone_is_told_it_does_not_verify_requested_interaction(self):
         result = self.run_script('Test the form submit interaction', [
             call(1, 'preview_app', command='npm run dev -- --port {port}'), call(2, 'finish')],
             preview=lambda *args: {'status': 'passed', 'interactions_checked': 0},
             budget=AgentBudget(max_model_calls=2))
-        self.assertEqual(result.state, 'paused')
         self.assertFalse(result.tests_verified)
+        observed = next(m['content'] for m in result.transcript['messages'] if m.get('role') == 'tool' and 'preview' in str(m.get('content')))
+        self.assertIn('requested interaction still needs proof', observed)
 
     def test_mixed_test_and_build_results_preserve_actual_test_evidence(self):
         result = run_agent(self.files, 'Run tests and build', Script([call(1, 'run_tests'), call(2, 'finish')]),

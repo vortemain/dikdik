@@ -21,13 +21,6 @@ def work_request(objective):
     return not explanatory(objective) and bool(re.search(r"\b(?:fix|implement|create|add|change|update|remove|repair)\b", objective, re.I))
 
 
-def visual_request(objective):
-    return not explanatory(objective) and bool(re.search(
-        r"\b(?:(?:re)?design(?:ed|s)?|layout|responsive|nav\s?bar|header|footer|hero|sidebar|menu|modal|styling|styles?|css|"
-        r"tailwind|visual|ui|ux|webpage|website|frontend|landing\s+page|colou?rs?|fonts?|typography|spacing|padding|margins?|"
-        r"theme|dark\s+mode|animations?|skeleton|separation|seamless|look(?:s)?\s+(?:modern|premium|clean|better))\b", objective, re.I))
-
-
 def interaction_request(objective):
     return not explanatory(objective) and bool(re.search(
         r"\b(?:click|submit|interact(?:ion|ions)?|test\s+(?:the\s+)?(?:form|button|login|signup)|(?:login|signup|checkout)\s+(?:flow|works?|working))\b", objective, re.I))

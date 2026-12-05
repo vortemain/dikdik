@@ -9,8 +9,7 @@ from pathlib import Path
 
 import dikdik.agent as agent
 from dikdik.model_errors import ProviderError
-from dikdik.skills import _refresh_bundled, _route_skills
-from dikdik.workflow import visual_request
+from dikdik.skills import _refresh_bundled
 from tests.test_agent_recovery import Script, call
 
 PNG = "data:image/png;base64,iVBORw0KGgo="
@@ -76,15 +75,13 @@ class DesignVerificationTests(unittest.TestCase):
                 self.assertTrue(any(d.get("action") == "continue_without_images" for k, d in events if k == "recovery"))
                 self.assertEqual(images_in(model.seen[-1]), 0)
 
-    def test_design_work_cannot_skip_the_rendered_check(self):
+    def test_the_model_decides_whether_design_work_needs_a_preview(self):
         model = Recorder([call("edit", "edit_file", path="src/Footer.tsx", before="border-t", after="border-t-0"),
-                          call("verify", "run_tests"), call("finish", "finish"),
-                          call("look", "preview_app", command="npm run dev -- --port {port}"),
-                          call("verify2", "run_tests"), call("finish2", "finish")])
+                          call("verify", "run_tests"), call("finish", "finish")])
         result, events = self.run_design(model, lambda files, args: preview_result(attach_images=[]))
         self.assertEqual(result.state, "completed", result.error)
-        refused = [d for k, d in events if k == "tool" and d.get("phase") == "end" and d["id"] == "finish"]
-        self.assertIn("preview_app", refused[0]["observation"]["error"])
+        finished = [d for k, d in events if k == "tool" and d.get("phase") == "end" and d["id"] == "finish"]
+        self.assertNotIn("error", finished[0]["observation"])
 
     def test_a_project_that_cannot_render_finishes_honestly_instead_of_looping(self):
         model = Recorder([call("edit", "edit_file", path="src/Footer.tsx", before="border-t", after="border-t-0"),
@@ -101,8 +98,8 @@ class DesignVerificationTests(unittest.TestCase):
         model = Recorder([agent.ModelResponse("Which style do you prefer?", [])] * 3)
         self.run_design(model, lambda files, args: preview_result())
         system = model.seen[0][0]["content"]
-        self.assertIn("Design verification:", system)
-        self.assertIn("Before editing, run preview_app with focus", system)
+        self.assertIn("Choosing verification:", system)
+        self.assertIn("preview before editing with focus", system)
 
 
 class PreviewSignalTests(unittest.TestCase):
@@ -144,24 +141,6 @@ class ReadSeveralFilesTests(unittest.TestCase):
         self.assertIn("a.ts (lines 1-1", text)
         self.assertIn("1\texport const b = 2;", text)
         self.assertIn("missing.ts: error:", text)
-
-
-class DesignIntentTests(unittest.TestCase):
-    def test_real_design_requests_are_recognised(self):
-        for request in ("redesign the footer to a modern and premium design concept",
-                        "update the website so there is no separation between the navbar and the page",
-                        "can we have the images have skeleton loading", "fix the padding above the content"):
-            self.assertTrue(visual_request(request), request)
-        for request in ("Fix the build failure for the mobile app", "change the api url", "What makes a website look AI-generated?"):
-            self.assertFalse(visual_request(request), request)
-
-    def test_design_requests_get_the_design_and_verification_skills(self):
-        rows = [{"id": "ui-ux-design", "triggers": "website, UI"}, {"id": "browser-verification", "triggers": "visual check"},
-                {"id": "planning", "triggers": "multi-step work"}, {"id": "debugging", "triggers": "fix, crash"}]
-        names = lambda objective: [row["id"] for row in _route_skills(rows, objective, "agent")]
-        self.assertEqual(names("redesign the footer"), ["ui-ux-design", "browser-verification", "planning"])
-        self.assertNotIn("ui-ux-design", names("build the api client"))  # "ui" inside "build" is not a trigger
-        self.assertIn("debugging", names("fix the crash"))
 
 
 class SkillRefreshTests(unittest.TestCase):

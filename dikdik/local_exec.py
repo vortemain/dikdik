@@ -86,7 +86,8 @@ def check_command_scope(command: str, root: Path) -> None:
             continue  # cd fails and the command stays in the project (a /workspace habit)
         if resolved != base and base not in resolved.parents:
             raise ValueError(f"Commands run in the project folder ({base.as_posix()}); do not cd to {match.group(2)} outside it. "
-                             "Use paths relative to the project root.")
+                             "Use paths relative to the project root, or name a file outside the project by its absolute path "
+                             "(for example ~/.ssh/config) when the request needs it.")
 
 
 class _ProcessTree:

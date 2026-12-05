@@ -232,3 +232,33 @@ after the local app restarts. Follow-ups, out of scope here: relay model calls b
 over `ssh -R` so API keys stay on this computer; listing repositories with the
 host's own `gh` sign-in; WSL distributions via `wsl.exe`; Windows hosts; and a
 self-contained build for hosts without Python 3.13.
+
+## ADR-010: The model chooses how to finish and verify (2026-12-05)
+
+Supersedes the finish rule in ADR-005 for the agent loop. Real task traces showed the
+hard-coded rules failing users: a regex over design words forced browser previews on a
+git SSH error and an Android build log and ended a server task blocked ("current browser
+verification is missing"); `finish` was refused 96 times across 8 tasks because only the
+host's own `run_tests` counted, one navbar task 57 times after the model's tests and build
+had passed; finishing with no file changes was refused for work done with git or SSH; and
+existing tests could not be edited even when the request changed their behaviour.
+
+Decision, matching how current coding agents work:
+- No word in a request forces a tool, skill or check. Preview and verification guidance
+  lives in the system prompt ("Choosing verification") and the tool descriptions.
+- A change can finish once the model has checked it after its last edit: passing
+  `run_tests`, a command, or a preview. A failing `run_tests` on the same files still needs a
+  pass or a repair; a preview that rendered problems still blocks a success claim.
+  `tests_verified` stays true only for a passing host test run on the current files.
+- A turn that ran commands and changed no files can finish.
+- Existing tests can be edited. Each change is noted to the model and listed as a RISK in
+  the release gate's `changed_tests` entry for review.
+- Work outside the project is allowed when the request needs it: the prompt asks the model
+  to ask first unless the user asked for that change, and to report it. Commands still
+  start in the project and `cd` outside it is still refused (it would run in the real
+  project behind a copy); files outside are named by absolute path. Dikdik itself stays
+  off limits, and command approval, permission rules, loopback and secret redaction are
+  unchanged.
+
+Consequences: more tasks finish with `tests_verified: false`, reported honestly, instead of
+looping or ending blocked. Reviewers should read the `changed_tests` gate.

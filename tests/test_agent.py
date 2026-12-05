@@ -82,7 +82,7 @@ class AgentTests(unittest.TestCase):
             [self.call("finish")], [self.call("run_tests")], [self.call("finish")]])
         self.assertEqual(result.state, "completed")
         self.assertEqual(len(self.snapshots), 2)
-        self.assertIn("before finish", model.messages[4][-1]["content"])
+        self.assertIn("have not checked them since", model.messages[4][-1]["content"])
 
     def test_syntax_failure_does_not_reach_verifier(self):
         result, _ = self.run_script([
@@ -92,11 +92,11 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(len(self.snapshots), 1)
         self.assertEqual(result.checks[0]["status"], "failed")
 
-    def test_protected_tests_and_repeated_identical_failure(self):
-        result, _ = self.run_script([[self.edit("True", "False", "tests/test_app.py")] for _ in range(4)])
+    def test_existing_tests_are_editable_and_repeated_identical_failure_pauses(self):
+        result, _ = self.run_script([[self.edit("True", "False", "tests/test_app.py")] for _ in range(5)])
         self.assertEqual(result.state, "paused")
-        self.assertIn("still failing", result.error)
-        self.assertEqual(result.files, self.original)
+        self.assertIn("still failing", result.error)  # the first edit applied; the same edit then no longer matches
+        self.assertNotEqual(result.files["tests/test_app.py"], self.original["tests/test_app.py"])
         self.assertEqual(self.snapshots, [])
 
     def test_only_run_tests_can_reach_callback(self):

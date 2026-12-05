@@ -62,7 +62,7 @@ from .direct import DirectWrites, redo as redo_checkpoint, undo as undo_checkpoi
 from .chatgpt_login import ChatGptLogin
 from .extension_apps import ExtensionAppStore
 from .worktrees import WorktreeManager
-from .workflow import approval_question, visual_request
+from .workflow import approval_question
 from . import migrations
 from . import review, session_search
 from .memory import MEMORY_TOOL, Memory
@@ -1985,7 +1985,7 @@ class Engine:
                 validation_baseline.pop(path, None)
             elif isinstance(before, str):
                 validation_baseline[path] = before
-        full_checks = visual_request(request["objective"]) or bool(re.search(r"\b(?:build|typecheck|lint)\b", request["objective"], re.I))
+        full_checks = bool(re.search(r"\b(?:build|typecheck|lint)\b", request["objective"], re.I))
         baseline_checks = detect_local_checks(validation_baseline, include_static=full_checks) if local else []
         def adopt_file(path, text, expected):
             original.setdefault(path, text)
