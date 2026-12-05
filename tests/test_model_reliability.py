@@ -74,6 +74,30 @@ class ModelReliabilityTests(unittest.TestCase):
             self.assertEqual(failure.kind, kind)
             self.assertFalse(failure.retryable)
 
+    def test_a_refused_request_records_the_providers_reason_without_secrets(self):
+        key = "gm-live-" + "7" * 24
+        # Gemini's OpenAI-compatible endpoint wraps its error object in a list.
+        body = [{"error": {"code": 400, "status": "INVALID_ARGUMENT", "message":
+                 "Function call `web_search` in the 2. content block is missing a `thought_signature`.\n"
+                 f"key={key} Authorization: Bearer abcdefghijklmnop1234 " + "x" * 2000}}]
+        failure = provider_failure(urllib.error.HTTPError("u", 400, "PRIVATE", {}, io.BytesIO(json.dumps(body).encode())), key)
+        self.assertEqual(failure.kind, "bad_request")
+        detail = failure.details()["provider_detail"]
+        self.assertTrue(detail.startswith("Function call `web_search` in the 2. content block is missing a `thought_signature`."))
+        self.assertNotIn(key, detail)
+        self.assertNotIn("abcdefghijklmnop1234", detail)
+        self.assertNotIn("\n", detail)
+        self.assertLessEqual(len(detail), 500)
+        self.assertEqual(failure.public_message, "The provider refused the request. Check the model and its settings. (HTTP 400)")
+        with self.assertRaises(ProviderError) as caught:
+            _parse(json.dumps({"error": {"code": 400, "message": f"Bad field {key}"}}).encode(), key)
+        self.assertEqual(caught.exception.details()["provider_detail"], "Bad field [REDACTED]")
+        context = provider_failure(urllib.error.HTTPError("u", 400, "PRIVATE", {}, io.BytesIO(json.dumps(
+            {"error": {"type": "context_length_exceeded", "message": f"Too long for {key}"}}).encode())), key)
+        self.assertEqual((context.kind, context.details()["provider_detail"]), ("context_length", "Too long for [REDACTED]"))
+        quiet = provider_failure(urllib.error.HTTPError("u", 400, "PRIVATE", {}, io.BytesIO(b"not json")))
+        self.assertNotIn("provider_detail", quiet.details())
+
     def test_unindexed_reasoning_fragments_join_instead_of_hitting_the_entry_cap(self):
         fragments = [{"choices": [{"delta": {"reasoning_details": [{"type": "reasoning.text", "text": f"step {i} "}]}}]} for i in range(300)]
         result = _assemble(sse(*fragments, {"choices": [{"delta": {"content": "Done"}, "finish_reason": "stop"}]}), None)
