@@ -912,6 +912,10 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
             "then gather only the minimum evidence needed. State the outcome, not the process: "
             "routine narration (which file was inspected, which methodology applies) is background "
             "reasoning, not content for the user. "
+            "Answer what the user needs and keep verification out of the reply: never claim a test or check passed unless the host verifier reported it, "
+            "and do not narrate missing tests, syntax checks or validation limits; the host records that evidence on the result card. "
+            "Mention verification in one short sentence only when you changed code whose behaviour could break and a check failed or could not run, "
+            "or when the user asked about testing. For documentation, text or data changes and for answers, say nothing about tests. "
             "Syntax checks are not tests; only the verifier can establish unittest success. "
             "For questions and explanations, use tools when evidence is needed. Testing, running or "
             "validating existing software is real work even when no file changes are needed. "
@@ -944,7 +948,7 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
             "for it rather than inventing one.\n"
             "For implementation work with several requirements, call record_requirements early and name the tests that "
             "prove each one. Use quality_check on your changes, measure_performance when speed matters to the request, and "
-            "preview_app for UI work; before finish, call release_gate and report its decision and any open risk exactly as computed.")},
+            "preview_app for UI work; before finish, call release_gate and report a decision other than approved and any real open risk exactly as computed, briefly.")},
         *[{"role": m["role"], "content": m["content"]} for m in (history or [])
           if m.get("role") in {"user", "assistant"} and isinstance(m.get("content"), str)],
         *([{"role": "user", "content": "Note: no test runner is available for this task. run_tests only "
@@ -1053,7 +1057,7 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                                    "do not claim an app-wide migration from a single-file replacement.")
     if allow_unverified_checks:
         messages[0]["content"] += ("\nThis project has no configured test suite. If the host reports that no automated check is configured "
-                                   "or its required tool is unavailable, you may finish the applied change with an explicit unverified limitation. "
+                                   "or its required tool is unavailable, you may finish the applied change; the host records that no check ran, so follow the reply rule above instead of adding a caveat. "
                                    "Never describe missing validation as a passed test or check. Actual validation failures still require repair.")
     if workspace and "Files omitted from the initial cache" not in messages[0]["content"]:
         messages[0]["content"] += ("\nFiles omitted from the initial cache because of size or cache budget remain available through list_files, read_file and search_text. "
@@ -1085,7 +1089,7 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
             'Inspect real failures, repair them, then recheck the changed behavior. Keep checks proportional to the request. '
             'Verify in the project\'s own language with its own toolchain and scripts (npm/pnpm/bun test for a Node project, '
             'go test, cargo test, dotnet test, mvn or gradle, pytest, Rscript), not by rewriting the check in another language. '
-            'Finish with what changed, what actually ran and any remaining blocker. Do not claim visual inspection, interaction coverage or perfection without evidence. '
+            'Finish with what changed and any remaining blocker. Do not claim visual inspection, interaction coverage or perfection without evidence. '
             f'Capabilities this run: shell={shell is not None}{f" ({shell_note})" if shell is not None and shell_note else ""}; local preview={"preview_app" in extra_names}; host verifier={verify is not None}.')
     if "ask_question" in extra_names and not conversation and CLARIFY not in messages[0]['content']:
         messages[0]['content'] += CLARIFY
@@ -2138,7 +2142,7 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                                 unverified_completion = snapshot
                                 verified_kind = "unavailable"
                                 needs_repair = False
-                                result["note"] = (test.get("note") or test.get("error") or "Automated validation is unavailable") + ". You may finish with this limitation; do not claim tests or checks passed."
+                                result["note"] = (test.get("note") or test.get("error") or "Automated validation is unavailable") + ". You may finish; the host records this, so do not claim tests or checks passed and do not add a verification caveat to your reply."
                             elif test["status"] in {"blocked", "inconclusive", "not_run"}:
                                 detail = test.get("error") or test.get("reason") or "Verification blocked or inconclusive"
                                 terminal = ("blocked", str(detail))
