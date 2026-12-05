@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -54,6 +55,31 @@ class ProviderTests(unittest.TestCase):
         body = json.loads(req.data)
         self.assertEqual(body["reasoning_effort"], "high")
         self.assertEqual(body["temperature"], 0.3)
+
+    def test_model_requests_reuse_one_verifying_tls_context(self):
+        import ssl
+        from dikdik import providers
+        from dikdik.model_config import ModelConfig
+        config = ModelConfig(ENV["DIKDIK_MODEL_URL"], "m", ENV["DIKDIK_API_KEY"], "bearer", 60, {}, {})
+        response = json.dumps({"choices": [{"message": {"content": "{\"edits\":[]}"}}]}).encode()
+        made = []
+        real = ssl.create_default_context
+
+        def counted(*args, **kwargs):
+            made.append(1)
+            return real(*args, **kwargs)
+
+        with patch.object(providers, "_TLS", []), patch("ssl.create_default_context", side_effect=counted), \
+                patch("urllib.request.build_opener") as opener:
+            opener.return_value.open.side_effect = lambda *a, **k: io.BytesIO(response)
+            for cancel in (None, None, threading.Event()):
+                providers.chat_completion([{"role": "user", "content": "x"}], None, config=config, cancel=cancel)
+            handlers = [h for call in opener.call_args_list for h in call.args
+                        if isinstance(h, providers.urllib.request.HTTPSHandler)]
+        self.assertEqual(len(made), 1)
+        self.assertEqual({id(h._context) for h in handlers}, {id(handlers[0]._context)})
+        self.assertEqual(handlers[0]._context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(handlers[0]._context.check_hostname)
 
     def test_context_limit_prevents_request(self):
         with patch.dict(os.environ, ENV), patch("urllib.request.build_opener") as opener, self.assertRaisesRegex(ValueError, "context"):

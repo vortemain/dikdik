@@ -9,6 +9,7 @@ the page draws its own minimize, maximize and close buttons. Those three buttons
 the only Python the page can call (`WindowControls`); nothing else is exposed.
 """
 
+import argparse
 import functools
 import importlib
 import io
@@ -356,19 +357,13 @@ def _enable_native_context_menus(webview=None) -> None:
     _wrap_once(webview, "initialize", make)
 
 
-def run(server, link: str, data: Path, webview=None) -> None:
-    """Run the native GUI on the main thread; stop its server when it exits.
+def _window_options(chrome: dict) -> dict:
+    return {"width": 1440, "height": 940, "min_size": (760, 560), "background_color": window_background(),
+            "text_select": True, "zoomable": True,
+            **({"js_api": WindowControls(chrome)} if sys.platform == "win32" else {})}
 
-    The caller owns closing the server socket and the current project's engine.
-    A stable loopback origin retains browser storage between desktop launches.
-    """
-    target = urlsplit(link)
-    if target.scheme != "http" or target.hostname != "127.0.0.1" or target.port != server.server_port:
-        raise ValueError("The desktop window requires its own local Dikdik server")
-    webview = webview or load_webview()
-    global _TITLE_BAR
-    chrome: dict = {"custom": False, "hwnd": None, "caption_removed": False}
-    _TITLE_BAR = chrome if sys.platform == "win32" else None
+
+def _configure(webview) -> None:
     _enable_native_context_menus(webview)
     # All outbound links in the application use target=_blank. Keep them in the
     # system browser, including provider sign-in, without enabling a Python API.
@@ -376,6 +371,66 @@ def run(server, link: str, data: Path, webview=None) -> None:
     webview.settings["ALLOW_FILE_URLS"] = False
     webview.settings["ALLOW_DOWNLOADS"] = True
     webview.settings["REMOTE_DEBUGGING_PORT"] = None
+
+
+def _prepare_platform(main_window, chrome: dict) -> None:
+    # Persistent, private-to-Dikdik storage retains theme, drafts and the
+    # HttpOnly session cookie. The token remains in a URL fragment only.
+    if sys.platform == "win32":
+        events = getattr(main_window, "events", None)
+        if events is not None and hasattr(events, "before_show"):
+            events.before_show += lambda window: _prepare_window(window, chrome)
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Dikdik.Desktop")
+
+
+def _start_options(storage: Path) -> dict:
+    icon = Path(__file__).parent / "web" / ("icon.ico" if sys.platform == "win32" else "icon.png")
+    return {"private_mode": False, "storage_path": str(storage), "debug": False, "icon": str(icon),
+            **({"gui": "edgechromium"} if sys.platform == "win32" else {})}
+
+
+def _bring_forward(main_window, chrome: dict) -> None:
+    # The EdgeChromium host can open behind the previous window on Windows; bring it forward,
+    # and never leave it minimized after the launcher exits. Maximize on launch.
+    for method in ("restore", "show"):
+        try:
+            getattr(main_window, method)()
+        except Exception:  # older pywebview builds lack this window method
+            pass
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            user32 = ctypes.windll.user32
+            hwnd = chrome.get("hwnd") or user32.FindWindowW(None, "Dikdik")
+            if hwnd:
+                user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
+                user32.SetForegroundWindow(hwnd)
+        except Exception:  # maximizing is cosmetic; the window is already open
+            pass
+
+
+def _notifications(server, main_window):
+    if getattr(server, "projects", None) is None:
+        return None
+    from .notifications import DesktopNotifications
+    notifications = DesktopNotifications(server, main_window, f"http://127.0.0.1:{server.server_port}")
+    server.desktop_notifications = notifications
+    return notifications
+
+
+def run(server, link: str, data: Path, webview=None, window=None) -> None:
+    """Run the native GUI on the main thread; stop its server when it exits.
+
+    With `window`, the GUI is already running (see main): point that window at the server
+    and return once it closes. The caller owns closing the server socket and the current
+    project's engine. A stable loopback origin retains browser storage between launches.
+    """
+    target = urlsplit(link)
+    if target.scheme != "http" or target.hostname != "127.0.0.1" or target.port != server.server_port:
+        raise ValueError("The desktop window requires its own local Dikdik server")
+    if window is None:
+        webview = webview or load_webview()
     storage = Path(data) / "desktop"
     storage.mkdir(parents=True, exist_ok=True, mode=0o700)
     worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1},
@@ -383,46 +438,30 @@ def run(server, link: str, data: Path, webview=None) -> None:
     worker.start()
     notifications = None
     try:
-        main_window = webview.create_window("Dikdik", url=link, width=1440, height=940,
-                              min_size=(760, 560), background_color=window_background(),
-                              text_select=True, zoomable=True,
-                              **({"js_api": WindowControls(chrome)} if sys.platform == "win32" else {}))
-        # Persistent, private-to-Dikdik storage retains theme, drafts and the
-        # HttpOnly session cookie. The token remains in a URL fragment only.
-        if sys.platform == "win32":
-            events = getattr(main_window, "events", None)
-            if events is not None and hasattr(events, "before_show"):
-                events.before_show += lambda window: _prepare_window(window, chrome)
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Dikdik.Desktop")
-        icon = Path(__file__).parent / "web" / ("icon.ico" if sys.platform == "win32" else "icon.png")
-        if getattr(server, "projects", None) is not None:
-            from .notifications import DesktopNotifications
-            notifications = DesktopNotifications(server, main_window, f"http://127.0.0.1:{server.server_port}")
-            server.desktop_notifications = notifications
-        def _started():
-            # The EdgeChromium host can open behind the previous window on Windows; bring it forward,
-            # and never leave it minimized after the launcher exits. Maximize on launch.
-            for method in ("restore", "show"):
-                try:
-                    getattr(main_window, method)()
-                except Exception:  # older pywebview builds lack this window method
-                    pass
-            if sys.platform == "win32":
-                try:
-                    import ctypes
-                    user32 = ctypes.windll.user32
-                    hwnd = chrome.get("hwnd") or user32.FindWindowW(None, "Dikdik")
-                    if hwnd:
-                        user32.ShowWindow(hwnd, 3)  # SW_MAXIMIZE
-                        user32.SetForegroundWindow(hwnd)
-                except Exception:  # maximizing is cosmetic; the window is already open
-                    pass
+        if window is not None:
+            closed = threading.Event()
+            window.events.closed += lambda *args: closed.set()
+            if getattr(window.events.closed, "is_set", lambda: False)():
+                return  # closed while the server was starting
+            notifications = _notifications(server, window)
+            window.load_url(link)
             if notifications:
                 notifications.start()
-        webview.start(func=_started,
-                      private_mode=False, storage_path=str(storage), debug=False, icon=str(icon),
-                      **({"gui": "edgechromium"} if sys.platform == "win32" else {}))
+            closed.wait()
+            return
+        global _TITLE_BAR
+        chrome: dict = {"custom": False, "hwnd": None, "caption_removed": False}
+        _TITLE_BAR = chrome if sys.platform == "win32" else None
+        _configure(webview)
+        main_window = webview.create_window("Dikdik", url=link, **_window_options(chrome))
+        _prepare_platform(main_window, chrome)
+        notifications = _notifications(server, main_window)
+
+        def _started():
+            _bring_forward(main_window, chrome)
+            if notifications:
+                notifications.start()
+        webview.start(func=_started, **_start_options(storage))
     finally:
         try:
             if notifications:
@@ -431,6 +470,27 @@ def run(server, link: str, data: Path, webview=None) -> None:
             server.desktop_notifications = None
             server.shutdown()
             worker.join(timeout=5)
+
+
+LOADING_PAGE = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>Dikdik</title><style>
+html,body{{margin:0;height:100%;background:{background};color:{text};font:15px system-ui,sans-serif}}
+body{{display:flex;align-items:center;justify-content:center}}
+p{{opacity:.7;animation:fade 1.2s ease-in-out infinite alternate}}
+@keyframes fade{{from{{opacity:.35}}to{{opacity:.85}}}}
+</style></head><body><p>Opening Dikdik…</p></body></html>"""
+
+
+def _loading_page() -> str:
+    background = window_background()
+    return LOADING_PAGE.format(background=background, text="#202020" if background == "#FBFBFA" else "#E8E8E8")
+
+
+def _data_folder(argv: list[str]) -> Path:
+    """The data folder the server will use (its --data), for the window's storage."""
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--data", default=str(Path.home() / ".dikdik"))
+    known, _ = parser.parse_known_args(argv)
+    return Path(known.data).resolve()
 
 
 def _show_error(message: str) -> None:
@@ -452,15 +512,14 @@ def _show_error(message: str) -> None:
             pass
 
 
-def main():
-    """Installed GUI entry point (pythonw on Windows), also usable with -m."""
-    from .server import main as server_main
+def _reporting(start):
+    """Run the server; without a console, show why it could not start."""
     if sys.stderr is not None:
-        return server_main(desktop=True)
+        return start()
     errors = io.StringIO()
     with redirect_stderr(errors):
         try:
-            return server_main(desktop=True)
+            return start()
         except SystemExit as exc:
             if exc.code:
                 _show_error(errors.getvalue().strip() or "Dikdik could not start.")
@@ -468,6 +527,48 @@ def main():
         except Exception as exc:
             _show_error(str(exc) or type(exc).__name__)
             raise SystemExit(1) from exc
+
+
+def main():
+    """Installed GUI entry point (pythonw on Windows), also usable with -m.
+
+    The window opens first, with a short loading page: the server's imports and the
+    project open behind it, and the window moves to the app when it is ready."""
+    try:
+        webview = load_webview()
+    except ValueError:
+        from .server import main as server_main
+        return _reporting(lambda: server_main(desktop=True))  # explains how to install the desktop extra
+    global _TITLE_BAR
+    chrome: dict = {"custom": False, "hwnd": None, "caption_removed": False}
+    _TITLE_BAR = chrome if sys.platform == "win32" else None
+    _configure(webview)
+    storage = _data_folder(sys.argv[1:]) / "desktop"
+    storage.mkdir(parents=True, exist_ok=True, mode=0o700)
+    window = webview.create_window("Dikdik", html=_loading_page(), **_window_options(chrome))
+    _prepare_platform(window, chrome)
+    outcome: dict = {"code": 0}
+
+    def boot():
+        outcome["thread"] = threading.current_thread()
+        _bring_forward(window, chrome)
+        try:
+            from .server import main as server_main
+            outcome["code"] = _reporting(lambda: server_main(desktop=True, window=window)) or 0
+        except SystemExit as exc:
+            outcome["code"] = exc.code
+        finally:
+            try:
+                window.destroy()
+            except Exception:  # already closed by the user
+                pass
+    webview.start(func=boot, **_start_options(storage))
+    thread = outcome.get("thread")
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(timeout=10)  # let the server stop and the project close
+    if outcome["code"]:
+        raise SystemExit(outcome["code"])
+    return 0
 
 
 if __name__ == "__main__":

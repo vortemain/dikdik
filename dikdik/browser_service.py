@@ -55,6 +55,10 @@ def _text(value, limit):
     return "".join(c for c in value[:limit] if ord(c) >= 32 or c in "\n\t")
 
 
+UNFINISHED_CAPTURES = ("SELECT task_id,data FROM events WHERE seq IN (SELECT MAX(seq) FROM events "
+                       "WHERE kind IN ('browser_started','browser_result') GROUP BY task_id) AND kind='browser_started'")
+
+
 class BrowserService:
     def __init__(self, engine):
         self.engine, self.store = engine, engine.store
@@ -68,8 +72,10 @@ class BrowserService:
         migrations.ensure(self.store.path, "browser_snapshots", [(1, "browser screenshots", migrations.script(
             "CREATE TABLE IF NOT EXISTS browser_snapshots (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, created REAL NOT NULL, url TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL, png BLOB NOT NULL);\n"
             "CREATE INDEX IF NOT EXISTS browser_snapshots_task ON browser_snapshots(task_id,created);\n"))])
+        migrations.ensure(self.store.path, "browser_events", [(1, "index browser capture events", migrations.script(
+            "CREATE INDEX IF NOT EXISTS events_browser ON events(task_id, seq) WHERE kind IN ('browser_started','browser_result');\n"))])
         with self.store.connect() as db:
-            unfinished = db.execute("SELECT task_id,data FROM events WHERE seq IN (SELECT MAX(seq) FROM events WHERE kind IN ('browser_started','browser_result') GROUP BY task_id) AND kind='browser_started'").fetchall()
+            unfinished = db.execute(UNFINISHED_CAPTURES).fetchall()
         for row in unfinished:
             self.store.event(row["task_id"], "browser_result", {"status": "interrupted", "error": "Browser capture was interrupted by a service restart"})
 

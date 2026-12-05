@@ -209,11 +209,37 @@ TOOLCHAINS = (("bun", "bun"), ("pnpm", "pnpm"), ("yarn", "yarn"), ("Python uv", 
               ("Rust cargo", "cargo"), ("Java", "java"), (".NET", "dotnet"), ("Flutter", "flutter"),
               ("PHP", "php"), ("Ruby", "ruby"), ("Deno", "deno"), ("git", "git"))
 _TOOLCHAIN_CACHE: dict = {}
+_AHEAD: dict[str, tuple[float, "Future"]] = {}  # probes a task started early, used once
+_AHEAD_LOCK = threading.Lock()
+AHEAD_SECONDS = 30
+
+
+def prefetch_toolchain(root: Path) -> None:
+    """Start describe_toolchain for root now, so its port probes overlap the task's other start-up work."""
+    from concurrent.futures import Future
+    future: Future = Future()
+    with _AHEAD_LOCK:
+        _AHEAD[str(root)] = (time.monotonic(), future)
+
+    def run():
+        try:
+            future.set_result(_describe_toolchain(root))
+        except BaseException as exc:  # handed to the caller of describe_toolchain
+            future.set_exception(exc)
+    threading.Thread(target=run, daemon=True, name="dikdik-toolchain-probe").start()
 
 
 def describe_toolchain(root: Path) -> str:
     """One sentence on the runtimes and database servers this computer has, so a new app is built
     on what is really there. Only the scheme of a project's DATABASE_URL is read, never its value."""
+    with _AHEAD_LOCK:
+        ahead = _AHEAD.pop(str(root), None)
+    if ahead and time.monotonic() - ahead[0] < AHEAD_SECONDS:
+        return ahead[1].result()
+    return _describe_toolchain(root)
+
+
+def _describe_toolchain(root: Path) -> str:
     from concurrent.futures import ThreadPoolExecutor
 
     def node_version(node):

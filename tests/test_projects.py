@@ -258,6 +258,19 @@ class ProgramFolderTests(unittest.TestCase):
             described = Projects(engine).describe()
         self.assertEqual([entry["name"] for entry in described["recent"]], ["real"])
 
+    def test_listing_recent_projects_resolves_the_program_folder_once(self):
+        engine = Engine(self.project, self.data)
+        self.addCleanup(engine.close)
+        for index in range(6):
+            (self.base / f"other{index}").mkdir()
+            engine.workspaces.add(str(self.base / f"other{index}"))
+        original = Path.resolve
+        with patch("dikdik.projects.program_root", return_value=self.install), \
+                patch.object(Path, "resolve", autospec=True, side_effect=original) as resolve:
+            described = Projects(engine).describe()
+        self.assertEqual(resolve.call_count, 1)
+        self.assertEqual(len(described["recent"]), 7)
+
     def test_new_and_cloned_projects_cannot_land_in_the_program_folder(self):
         engine = Engine(self.project, self.data)
         self.addCleanup(engine.close)
