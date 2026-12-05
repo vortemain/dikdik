@@ -253,3 +253,44 @@ export function splitDiff(diff: string): SplitRow[] {
   }
   return rows;
 }
+
+// --- changes panel -----------------------------------------------------------------
+/** Lines added and removed in a unified diff; file headers ("+++ b/x") are not counted. */
+export function diffStats(diff: string): { added: number; removed: number } {
+  let added = 0, removed = 0, inHunk = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) inHunk = false;
+    else if (line.startsWith("@@")) inHunk = true;
+    else if (inHunk && line.startsWith("+")) added++;
+    else if (inHunk && line.startsWith("-")) removed++;
+  }
+  return { added, removed };
+}
+
+/** One file's diff without its Git header lines, for reading; a diff with no hunks (binary, mode only) is kept whole. */
+export function diffBody(diff: string): string {
+  const lines = diff.split("\n"), first = lines.findIndex(line => line.startsWith("@@"));
+  return first > 0 ? lines.slice(first).join("\n") : diff;
+}
+
+/** "src/app/page.tsx" → name "page.tsx", folder "src/app". */
+export function splitPath(path: string): { name: string; dir: string } {
+  const at = path.replace(/\/+$/, "").lastIndexOf("/");
+  return at < 0 ? { name: path, dir: "" } : { name: path.slice(at + 1), dir: path.slice(0, at) };
+}
+
+/** A long folder keeps its first and last parts: "calc/io/…/nested/package". */
+export function shortenDir(dir: string, max = 40): string {
+  if (dir.length <= max) return dir;
+  const parts = dir.split("/");
+  if (parts.length < 3) return `…${dir.slice(dir.length - max + 1)}`;
+  const head = parts[0]!;
+  const tail: string[] = [];
+  for (let i = parts.length - 1; i > 0; i--) {
+    const next = [parts[i]!, ...tail].join("/");
+    if (tail.length && head.length + next.length + 3 > max) break;
+    tail.unshift(parts[i]!);
+  }
+  const text = `${head}/…/${tail.join("/")}`;
+  return text.length <= max ? text : `…/${tail[tail.length - 1]!.slice(-(max - 2))}`;
+}

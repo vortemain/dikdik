@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 class Node {
   textContent = "";
   className = "";
+  title = "";
   hidden = false;
   disabled = false;
   required = false;
@@ -48,8 +49,10 @@ test("actual polling retains file selection and control nodes, with safe fallbac
   };
   node("run-mode").value = "classic"; node("mode").value = "offline"; node("verification").value = "syntax";
   const path = "<script>alert(1)</script>.py";
-  const diff = `diff --git a/${path} b/${path}\nnew file mode 100644\n`;
-  let result: unknown = { diff, file_changes: [{ path, status: "added", start_line: 0, end_line: 2 }] };
+  const second = "docs/notes.py";
+  const secondDiff = `diff --git a/${second} b/${second}\nnew file mode 100644\n`;
+  const diff = `diff --git a/${path} b/${path}\nnew file mode 100644\n${secondDiff}`;
+  let result: unknown = { diff, file_changes: [{ path, status: "added", start_line: 0, end_line: 2 }, { path: second, status: "added", start_line: 2, end_line: 4 }] };
   let state = "running", requests = 0, poll: (() => void) | undefined;
   let holdGet: Promise<void> | null = null;
   let releaseProject!: () => void, releasePlanner!: () => void;
@@ -104,14 +107,23 @@ test("actual polling retains file selection and control nodes, with safe fallbac
     await tick();
     expect(requests).toBe(1);
     expect(node("review-controls").hidden).toBe(false);
-    const all = node("review-controls").children[0]!;
-    const file = node("review-controls").children[1]!;
-    expect(file.textContent).toBe(`Added · ${path}`);
+    // A summary line, then one row per file; the first file is shown on its own straight away.
+    const head = node("review-controls").children[0]!;
+    const list = node("review-controls").children.at(-1)!;
+    const all = head.children.find(child => child.dataset.all === "true")!;
+    const [file, other] = list.children as [Node, Node];
+    expect(file.title).toBe(`Added · ${path}`);
+    expect(file.attributes.get("aria-selected")).toBe("true");
+    expect(node("selected-file").title).toBe(`Added · ${path}`);
+    expect(node("diff").textContent).toBe(diff.slice(0, diff.length - secondDiff.length));
+    expect(node("review-position").textContent).toBe("1 of 2");
+    other.onclick!();
+    expect(other.attributes.get("aria-selected")).toBe("true");
+    expect(file.attributes.get("aria-selected")).toBe("false");
+    expect(node("selected-file").title).toBe(`Added · ${second}`);
+    expect(node("diff").textContent).toBe(secondDiff);
     file.onclick!();
-    expect(file.attributes.get("aria-pressed")).toBe("true");
-    expect(all.attributes.get("aria-pressed")).toBe("false");
-    expect(node("selected-file").textContent).toBe(`Added · ${path}`);
-    expect(node("diff").textContent).toBe(diff);
+    expect(file.attributes.get("aria-selected")).toBe("true");
     // The conversation and diff are ready even though the planner has not replied.
     holdPlanner = null; releasePlanner(); await tick();
     const replacements = node("review-controls").replacements;
@@ -119,11 +131,13 @@ test("actual polling retains file selection and control nodes, with safe fallbac
     poll!(); await tick();
     expect(requests).toBe(3);
     expect(node("review-controls").replacements).toBe(replacements);
-    expect(node("review-controls").children[1]).toBe(file);
-    expect(file.attributes.get("aria-pressed")).toBe("true");
+    expect(node("review-controls").children.at(-1)!.children[0]).toBe(file);
+    expect(file.attributes.get("aria-selected")).toBe("true");
     all.onclick!();
     expect(all.attributes.get("aria-pressed")).toBe("true");
-    expect(node("selected-file").textContent).toBe("All changes");
+    expect(file.attributes.get("aria-selected")).toBe("false");
+    expect(node("selected-file").textContent).toBe("All 2 files");
+    expect(node("diff").textContent).toBe(diff);
 
     result = { diff, changed_files: [path] };
     poll!(); await tick();

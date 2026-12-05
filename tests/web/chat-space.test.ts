@@ -58,7 +58,7 @@ test("consecutive reads fold into one readable line", () => {
   expect(groupTitle(Array.from({ length: 6 }, () => read("docs/proposal.docx")))).toBe("Read 6 sections of proposal.docx");
   expect(groupTitle([read("a.py"), read("b.py"), read("c.py"), read("d.py")])).toBe("Read 4 files");
   expect(groupTitle([read("a.py"), { verb: "Searched", target: "add" }, { verb: "Searched", target: "sub" }])).toBe("Read a.py, searched twice");
-  expect(groupTitle([{ verb: "Fetched page", target: "https://a" }, { verb: "Fetched page", target: "https://b" }])).toBe("Fetched 2 pages");
+  expect(groupTitle([{ verb: "Read page", target: "https://a" }, { verb: "Read page", target: "https://b" }])).toBe("Read 2 pages");
   expect(groupable("Read") && groupable("Searched")).toBe(true);
   expect(groupable("Edited") || groupable("Ran")).toBe(false);
 });

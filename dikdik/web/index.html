@@ -335,11 +335,14 @@
           <button id="apply-commit" class="small" type="button" hidden><svg class="i"><use href="#i-check"/></svg>Commit…</button>
           <button id="apply" class="primary small" type="button"><svg class="i"><use href="#i-download"/></svg><span id="apply-label">Apply to workspace</span></button>
         </div>
-        <div id="review-controls" role="group" aria-label="Changed files" hidden></div>
+        <div id="review-controls" hidden></div>
         <p id="review-note">Run a task to produce a real diff.</p>
         <div class="diff-view">
           <div class="code-block">
             <div class="code-head"><h3 id="selected-file" hidden></h3>
+              <span id="review-position" class="review-position" hidden></span>
+              <button id="review-prev" class="ghost icon review-step" type="button" aria-label="Previous file" title="Previous file" hidden><svg class="i"><use href="#i-chevron"/></svg></button>
+              <button id="review-next" class="ghost icon review-step" type="button" aria-label="Next file" title="Next file" hidden><svg class="i"><use href="#i-chevron"/></svg></button>
               <div id="diff-mode" class="segmented" role="group" aria-label="View" hidden>
                 <button type="button" data-mode="diff" aria-pressed="true" title="Unified diff">Diff</button>
                 <button type="button" data-mode="split" aria-pressed="false" title="Old and new side by side">Split</button>

@@ -2,7 +2,7 @@ import { browserHistory, browserView, displayUrl, buildTaskRequest, commandActiv
 import { codeLanguage, isCodeTool } from "./contracts";
 import { attachmentList, confirmationForRunMode, contextUsage, costProjection, goalState, isResumable, openConfirmations, openQuestions, parseGoal, parseSlash, questionAnswer, slashMatches, usageMetrics } from "./contracts";
 import { buildAutomation, describeSchedule, parseAutomations, parseRunSummaries } from "./contracts";
-import type { ActiveModel, AgentProfile, AttachmentMeta, Automation, BrowserPage, ChatMessage, ChecklistItem, FileStatus, Mode, SlashCommand, TaskRequest, DiffReview, PlanSummary, PlanView, Project, Task, TaskEvent, TaskResult, TaskSummary } from "./contracts";
+import type { ActiveModel, AgentProfile, AttachmentMeta, Automation, BrowserPage, ChatMessage, ChecklistItem, FileStatus, Mode, SlashCommand, TaskRequest, DiffReview, PlanSummary, PlanView, Project, ReviewedFile, Task, TaskEvent, TaskResult, TaskSummary } from "./contracts";
 import { ComposerDrafts } from './drafts';
 import { keysPane, modelsPane, when, type ModelProfile } from "./models-pane";
 import { modelPicker } from "./model-picker";
@@ -15,7 +15,7 @@ import { mcpPane } from "./mcp-pane";
 import { boundedFilePreview, detectLanguage, fileFacts, highlight, highlightLines, languageLabel, supportedLanguages, projectStack } from "./highlight";
 import { providersPane } from "./providers-pane";
 import { fileIcon, folderIcon, providerIcon, providerId, refreshFileIcons, vscodeLogo, dikdikLogo } from "./icons";
-import { fileTree, groupByDate, organiseTasks, parentFolders, parseTags, rankCommands, shortAge, splitDiff, statusKind, toolFileChanges, workspacePath, type LiveChange } from "./organise";
+import { diffBody, diffStats, fileTree, groupByDate, organiseTasks, parentFolders, parseTags, rankCommands, shortAge, shortenDir, splitDiff, splitPath, statusKind, toolFileChanges, workspacePath, type LiveChange } from "./organise";
 import { renderRichText } from './rich-text';
 import type { TaskScope, TaskSort } from "./organise";
 import { ComposerSize, composerMaximum } from './composer-size';
@@ -154,11 +154,18 @@ function stepRow(msg: ChatMessage): { li: HTMLLIElement; body: HTMLElement } {
   const details = make("details", "step");
   const summary = make("summary");
   const badge = make("span", "step-icon"); badge.append(label.icon === "file" && label.arg ? fileBadge(label.arg) : icon(label.icon));
-  summary.append(badge, make("span", "step-title", label.title));
-  if (label.arg) summary.append(make("span", "step-arg", label.arg));
+  const timing = msg.kind === "agent_tool_call" ? toolTimingsNow.get(messageSeq(msg) ?? -1) : undefined;
+  const running = msg.kind === "agent_tool_call" && (timing?.status ?? "running") === "running";
+  summary.append(badge, make("span", "step-title", running && label.active ? label.active : label.title));
+  const shown = label.shown ?? label.arg;
+  if (shown) {
+    const arg = make("span", "step-arg", shown);
+    if (shown !== label.arg) arg.title = label.arg;
+    summary.append(arg);
+    if (label.dir) { setClass(arg, "step-file", true); const dir = make("span", "step-dir", label.dir); dir.title = label.arg; summary.append(dir); }
+  }
   if (msg.kind === "agent_tool_call") {
     li.dataset.verb = label.title; li.dataset.target = label.arg;
-    const timing = toolTimingsNow.get(messageSeq(msg) ?? -1);
     summary.append(stepStatus(timing?.status ?? "running", timing?.seconds ?? null));
   }
   const chevron = icon("chevron"); chevron.setAttribute("class", "i step-chevron");
@@ -185,6 +192,12 @@ function stepStatus(status: "running" | "done" | "failed", seconds: number | nul
 function updateStepStatus(row: HTMLElement | null | undefined, status: "running" | "done" | "failed", seconds: number | null): void {
   const old = row?.querySelector(".step-status");
   if (old) old.replaceWith(stepStatus(status, seconds));
+  const item = row?.parentElement;
+  const title = row?.querySelector(".step-title");
+  if (status !== "running" && title && item?.dataset?.verb) title.textContent = item.dataset.verb;
+  const group = item?.closest?.(".step-group");
+  if (group && stepGroup?.li === group) refreshStepGroup(stepGroup);
+  else if (group) refreshStepGroup(null, group as HTMLElement);
 }
 /** A small inline notice: the agent changed approach, or the working context was compacted. */
 function noticeRow(msg: ChatMessage): HTMLLIElement {
@@ -819,7 +832,9 @@ function renderMessageStream(messages: ChatMessage[]): void {
     if (pill && (pill as HTMLElement).dataset.status !== status) pill.replaceWith(steerPill(status));
   }
   if (selectedState && isTerminal(selectedState)) {
-    for (const node of stream.querySelectorAll?.(".step-status.step-running") ?? []) node.replaceWith(make("span", "step-status step-failed", "Stopped"));
+    const stopped = [...stream.querySelectorAll?.(".step-status.step-running") ?? []];
+    for (const node of stopped) node.replaceWith(make("span", "step-status step-failed step-stopped", "Stopped"));
+    if (stopped.length) for (const group of stream.querySelectorAll?.<HTMLElement>(".step-group") ?? []) refreshStepGroup(stepGroup?.li === group ? stepGroup : null, group);
   }
   if (stick) thread.scrollTop = thread.scrollHeight;
 }
@@ -875,10 +890,25 @@ function addToStream(stream: HTMLElement, node: HTMLLIElement): void {
   stepGroup.list.append(node);
   stepGroup.count++;
   stepGroup.steps.push({ verb: node.dataset.verb ?? "", target: node.dataset.target ?? "" });
-  const reads = stepGroup.steps.every(step => groupable(step.verb));
-  stepGroup.summary.replaceChildren(icon("chevron"), make("span", "", reads ? groupTitle(stepGroup.steps) : `${stepGroup.count} steps`));
-  setClass(stepGroup.li, "reads", reads);
+  refreshStepGroup(stepGroup);
   setClass(stepGroup.li, "few", stepGroup.count < 3);
+}
+/** A group's one-line summary says what happened ("Created 8 files, ran 2 commands") and whether any step is running or failed. */
+function refreshStepGroup(group: typeof stepGroup, li?: HTMLElement): void {
+  const root = group?.li ?? li;
+  const summary = group?.summary ?? root?.querySelector?.("summary");
+  if (!root || !summary) return;
+  const steps = group?.steps ?? [...root.querySelectorAll<HTMLElement>(".step-list > li")].map(item => ({ verb: item.dataset.verb ?? "", target: item.dataset.target ?? "" }));
+  const reads = steps.length > 0 && steps.every(step => groupable(step.verb));
+  const named = steps.filter(step => step.verb);
+  const title = named.length === steps.length ? groupTitle(steps) : `${steps.length} steps`;
+  const runningSteps = root.querySelectorAll?.(".step-list .step-status.step-running").length ?? 0;
+  const failedSteps = root.querySelectorAll?.(".step-list .step-status.step-failed:not(.step-stopped)").length ?? 0;
+  const parts: Node[] = [icon("chevron"), make("span", "group-title", title)];
+  if (runningSteps) { const state = make("span", "group-state group-running"); state.append(make("span", "step-spinner"), make("span", "", "Running")); parts.push(state); }
+  else if (failedSteps) parts.push(make("span", "group-state group-failed", `${failedSteps} failed`));
+  summary.replaceChildren(...parts);
+  setClass(root, "reads", reads);
 }
 function closeStepGroup(): void {
   if (stepGroup && stepGroup.count >= 3) stepGroup.details.open = false;
@@ -891,16 +921,66 @@ function rerenderConversation(): void {
 }
 
 // --- diff review canvas ---------------------------------------------------
+const STATUS_LETTER: Record<FileStatus, string> = { added: "A", modified: "M", deleted: "D" };
+let reviewRows: HTMLButtonElement[] = [], reviewAll: HTMLButtonElement | null = null;
+/** Name first, folder after it (shortened in the middle), so a long path never hides which file it is. */
+function reviewPathNodes(path: string, max = 44): HTMLElement {
+  const { name, dir } = splitPath(path);
+  const label = make("span", "review-path");
+  label.append(make("span", "review-name", name));
+  if (dir) label.append(make("span", "review-dir", shortenDir(dir, max)));
+  return label;
+}
+function reviewCounts(diff: string): HTMLElement {
+  const { added, removed } = diffStats(diff);
+  const counts = make("span", "review-counts");
+  if (added) counts.append(make("span", "review-add", `+${added.toLocaleString()}`));
+  if (removed) counts.append(make("span", "review-del", `\u2212${removed.toLocaleString()}`));
+  counts.setAttribute("aria-label", `${added} added, ${removed} removed`);
+  return counts;
+}
+function reviewRow(file: ReviewedFile): HTMLButtonElement {
+  const row = make("button", "review-file");
+  row.type = "button"; row.dataset.path = file.path; row.dataset.status = file.status;
+  row.setAttribute("role", "option"); row.setAttribute("aria-controls", "diff");
+  row.title = `${fileStatusLabel(file.status)} · ${file.path}`;
+  const letter = make("span", "review-status", STATUS_LETTER[file.status]);
+  letter.setAttribute("aria-label", fileStatusLabel(file.status));
+  row.append(letter, fileBadge(file.path), reviewPathNodes(file.path), reviewCounts(file.diff));
+  row.onclick = () => { selectedFile = file.path; showReviewSelection(); };
+  return row;
+}
+function visibleReviewRows(): HTMLButtonElement[] {
+  return reviewRows.filter(row => !row.hidden);
+}
+/** Arrow keys and the header's previous/next buttons move through the visible files. */
+function stepReviewFile(delta: number, focus = false): void {
+  const rows = visibleReviewRows();
+  if (!rows.length) return;
+  const at = rows.findIndex(row => row.dataset.path === selectedFile);
+  const next = rows[Math.max(0, Math.min(rows.length - 1, at < 0 ? 0 : at + delta))]!;
+  selectedFile = next.dataset.path ?? null;
+  showReviewSelection();
+  if (focus) next.focus?.();
+}
 function showReviewSelection(): void {
   const file = review.files.find(item => item.path === selectedFile);
-  const label = file ? `${fileStatusLabel(file.status)} · ${file.path}` : review.files.length ? "All changes" : "Combined diff";
   const sel = el("selected-file");
-  sel.textContent = label;
+  if (file) {
+    const letter = make("span", `review-status review-${file.status}`, STATUS_LETTER[file.status]);
+    letter.setAttribute("aria-label", fileStatusLabel(file.status));
+    sel.replaceChildren(letter, reviewPathNodes(file.path, 60), reviewCounts(file.diff));
+    sel.title = `${fileStatusLabel(file.status)} · ${file.path}`;
+  } else {
+    sel.textContent = review.files.length ? `All ${review.files.length} files` : "Combined diff";
+    sel.title = "";
+  }
   const content = file ? file.diff : review.diff;
   const diff = el("diff");
-  if (renderedDiff !== content || diff.textContent !== content) {
-    const code = diffLines(content);
+  if (renderedDiff !== content || (content && !diff.childNodes.length)) {
+    const code = diffLines(file ? diffBody(content) : content);
     diff.replaceChildren(...(content ? code : []));
+    diff.scrollTop = 0;
     renderedDiff = content;
     el("diff-split").replaceChildren();
     diffNewKey = "";
@@ -914,9 +994,18 @@ function showReviewSelection(): void {
   if (content && diffMode === "new") void showNewVersion(file?.path ?? null, file?.status ?? "");
   sel.hidden = !content;
   el("copy-diff").hidden = !content || reviewShortened;
-  for (const control of el("review-controls").querySelectorAll("button")) {
-    const current = control.dataset.path === selectedFile || (selectedFile === null && control.dataset.all === "true");
-    control.setAttribute("aria-pressed", String(current));
+  const rows = visibleReviewRows(), at = rows.findIndex(row => row.dataset.path === selectedFile);
+  const position = el("review-position");
+  position.hidden = !file || review.files.length < 2;
+  position.textContent = file ? `${review.files.indexOf(file) + 1} of ${review.files.length}` : "";
+  (el("review-prev") as HTMLButtonElement).disabled = at <= 0;
+  (el("review-next") as HTMLButtonElement).disabled = at < 0 || at >= rows.length - 1;
+  el("review-prev").hidden = el("review-next").hidden = review.files.length < 2;
+  if (reviewAll) { reviewAll.textContent = selectedFile === null ? "One at a time" : "View all"; reviewAll.setAttribute("aria-pressed", String(selectedFile === null)); }
+  for (const row of reviewRows) {
+    const current = row.dataset.path === selectedFile;
+    row.setAttribute("aria-selected", String(current));
+    if (current) row.scrollIntoView?.({ block: "nearest" });
   }
 }
 
@@ -931,26 +1020,44 @@ function renderReview(taskId: string, state: string, result: unknown): void {
   review = reviewDiff(result);
   const key = JSON.stringify([taskId, review.files.map(file => [file.path, file.status])]);
   if (key !== reviewKey) {
-    if (reviewTask !== taskId || !review.files.some(file => file.path === selectedFile)) selectedFile = null;
+    if (reviewTask !== taskId || (selectedFile !== null && !review.files.some(file => file.path === selectedFile))) selectedFile = review.files[0]?.path ?? null;
     reviewTask = taskId; reviewKey = key;
-    const controls: HTMLButtonElement[] = [];
-    const addControl = (label: string, path: string | null, status?: string): void => {
-      const control = document.createElement("button");
-      control.type = "button"; control.className = "secondary"; control.textContent = label;
-      control.setAttribute("aria-controls", "diff");
-      control.title = label;
-      if (path === null) control.dataset.all = "true";
-      else control.dataset.path = path;
-      if (status) control.dataset.status = status;
-      if (path) control.prepend(fileBadge(path));
-      control.onclick = () => { selectedFile = path; showReviewSelection(); };
-      controls.push(control);
-    };
-    if (review.files.length) {
-      addControl("All changes", null);
-      for (const file of review.files) addControl(`${fileStatusLabel(file.status)} · ${file.path}`, file.path, file.status);
+    reviewRows = review.files.map(reviewRow); reviewAll = null;
+    const head = make("div", "review-summary");
+    const total = review.files.reduce((sum, file) => { const stats = diffStats(file.diff); return { added: sum.added + stats.added, removed: sum.removed + stats.removed }; }, { added: 0, removed: 0 });
+    head.append(make("span", "review-total", `${review.files.length} file${review.files.length === 1 ? "" : "s"} changed`));
+    const counts = make("span", "review-counts");
+    if (total.added) counts.append(make("span", "review-add", `+${total.added.toLocaleString()}`));
+    if (total.removed) counts.append(make("span", "review-del", `\u2212${total.removed.toLocaleString()}`));
+    head.append(counts, make("span", "grow"));
+    if (review.files.length > 1) {
+      const all = make("button", "ghost small review-all", "View all");
+      all.type = "button"; all.dataset.all = "true"; all.title = "Show every file's changes as one diff";
+      all.onclick = () => { selectedFile = selectedFile === null ? review.files[0]?.path ?? null : null; showReviewSelection(); };
+      head.append(all); reviewAll = all;
     }
-    el("review-controls").replaceChildren(...controls);
+    const list = make("div", "review-files");
+    list.setAttribute("role", "listbox"); list.setAttribute("aria-label", "Changed files");
+    list.append(...reviewRows);
+    list.addEventListener("keydown", event => {
+      if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+      event.preventDefault();
+      stepReviewFile(event.key === "ArrowDown" ? 1 : -1, true);
+    });
+    const parts: HTMLElement[] = [head];
+    if (review.files.length > 8) {
+      const filter = make("input", "review-filter") as HTMLInputElement;
+      filter.type = "search"; filter.placeholder = "Filter files"; filter.setAttribute("aria-label", "Filter changed files");
+      filter.addEventListener("input", () => {
+        const query = filter.value.trim().toLowerCase();
+        for (const row of reviewRows) row.hidden = !!query && !(row.dataset.path ?? "").toLowerCase().includes(query);
+        showReviewSelection();
+      });
+      parts.push(filter);
+    }
+    parts.push(list);
+    el("review-controls").replaceChildren(...(review.files.length ? parts : []));
+    setClass(el("review-controls"), "review-many", review.files.length > 8);
   }
   (el("review-controls") as HTMLElement).hidden = !review.files.length;
   const note = el("review-note");
@@ -3070,6 +3177,8 @@ if (typeof el("canvas").querySelectorAll === "function") {
 }
 el("close-canvas").addEventListener("click", () => setCanvas(false));
 el("copy-diff").addEventListener("click", () => { void copyText(renderedDiff, el("copy-diff") as HTMLButtonElement); });
+el("review-prev").addEventListener("click", () => stepReviewFile(-1));
+el("review-next").addEventListener("click", () => stepReviewFile(1));
 el("new-task").addEventListener("click", newTask);
 el("task-search").addEventListener("input", renderHistory);
 el("filter-toggle").addEventListener("click", () => { filtersOpen = !filtersOpen; renderHistory(); });
