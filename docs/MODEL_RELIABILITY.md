@@ -51,7 +51,10 @@ limits and candidate verification intact:
   data; they never become system instructions or change runtime permissions.
   Existing checkpoints cannot recover reasoning that older code already discarded.
 - Failure and retry rows show category, attempt, HTTP status and a safe explanation,
-  rather than provider bodies, keys, raw exceptions or arbitrary metadata.
+  rather than provider bodies, keys, raw exceptions or arbitrary metadata. Since
+  2026-12-05 they may also carry `provider_detail`: only the provider's error message,
+  on one line, at most 500 characters, with the request's key and known credential
+  shapes masked. It is recorded for diagnosis and never becomes the shown error.
 - Context compaction retains earlier user requirements, the latest reported
   checklist, bounded excerpts of findings and authoritative current change/test
   state. Large completed observations are excerpted; a large group no longer
@@ -152,3 +155,28 @@ Anthropic request was made. Remaining risks: the exact event and error shapes of
 API, thinking blocks whose text and tool calls arrive interleaved (they are replayed thinking
 first, then text, then tool calls), and models whose names do not follow `claude-<family>-N-M`
 (they are treated as older models and get no thinking).
+
+## Gemini parallel tool calls (2026-12-05)
+
+Chat tasks on Google Gemini (`gemini-4-argon`, `gemini-4-hydrogen`, through the
+OpenAI-compatible endpoint) failed with HTTP 400 on the request after their tool calls.
+In the saved events every follow-up after a batch of two or more parallel calls failed
+(11 of 11), and every follow-up after a single call succeeded. The saved transcripts show
+why: single calls kept `extra_content.google.thought_signature`, but no call in any
+parallel batch carried one. Gemini requires a signature on the first function call of
+each step and refuses the request without it.
+
+- When the endpoint is Google's (`generativelanguage.googleapis.com` or
+  `aiplatform.googleapis.com`) and the first call of a batch has no signature, the adapter
+  gives that call Google's documented placeholder `skip_thought_signature_validator`.
+  Real signatures are returned unchanged and other calls stay unsigned. Other providers
+  are not affected.
+- A refused request now records the provider's own reason as `provider_detail` (see
+  above). Gemini wraps its error body in a one-item list, which is now read as well.
+
+Verified with stand-in transports only: Gemini answered the live check with HTTP 402
+(prepaid credit used up), so no live parallel-call request was made. Whether Gemini sent
+no signature for parallel calls, or sent it somewhere the stream assembler does not read,
+is not established. The placeholder covers both cases. The next live failure will record
+Gemini's reason. `deep-research-preview-04-2026` fails on its first request; that is a
+separate problem and this change does not address it.
