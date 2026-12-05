@@ -1426,8 +1426,9 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
             audit: dict = {}
             summarize = lambda older, previous, missing: _checkpoint_update(
                 summary_model or model, messages[0], objective_message, older, previous, missing, task_kind, record_usage)
-            if _compact_context(messages, objective_message, state, target=int(context_limit * COMPACTION_TARGET), files=candidate,
-                                summarize=summarize, audit=audit):
+            # A small window may not fit the deeper target beside the fixed prefix; the shallower one still frees room.
+            if any(_compact_context(messages, objective_message, state, target=int(context_limit * share), files=candidate,
+                                    summarize=summarize, audit=audit) for share in (COMPACTION_TARGET, 0.5)):
                 flushed = False
                 event("context_compacted", {"before_bytes": size, "context_bytes": context_size(messages), "context_limit": context_limit,
                                              "compaction_version": 2, "checkpoint": True, "identifier_audit": audit,

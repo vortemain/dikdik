@@ -180,7 +180,8 @@ Output was 2% of tokens, so none of these changes limit what the model writes.
   earlier result has been condensed away, the full text comes back.
 - Four steps in a row that each read one thing get one hint to batch independent reads.
 - Compaction condenses to 40% of the context limit instead of 50%, so compactions (each a
-  summary call and a cache restart) are rarer.
+  summary call and a cache restart) are rarer. When a small window cannot fit 40% beside the
+  system prompt and tools, it falls back to 50%.
 - Simple requests (as classified by effort) no longer load the always-on planning skill or,
   when no skill matches, every skill; agent-mode skill catalogs give each skill's first
   sentence (at most 90 characters) instead of 160.
