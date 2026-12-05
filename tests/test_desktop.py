@@ -14,6 +14,21 @@ from dikdik import desktop
 from dikdik.server import main as server_main
 
 
+class Hook:
+    """pywebview's event: handlers added with +=, run by fire()."""
+
+    def __init__(self):
+        self.handlers = []
+
+    def __iadd__(self, handler):
+        self.handlers.append(handler)
+        return self
+
+    def fire(self, *args):
+        for handler in self.handlers:
+            handler(*args)
+
+
 class DesktopTests(unittest.TestCase):
     def make_server(self):
         class Handler(BaseHTTPRequestHandler):
@@ -341,6 +356,70 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(exit.exception.code, 0)
         pick.assert_called_once()
         engine.assert_not_called()
+
+    def fake_renderer(self):
+        window = Mock()
+        window.events = SimpleNamespace(closed=Hook(), before_show=Hook())
+        renderer = SimpleNamespace(settings={}, create_window=Mock(return_value=window))
+        renderer.start = Mock(side_effect=lambda **options: options["func"]())
+        return renderer, window
+
+    def test_the_window_opens_before_the_server_is_imported_and_built(self):
+        renderer, window = self.fake_renderer()
+        seen = {}
+        def boot(**options):
+            seen.update(options, created=renderer.create_window.called, started=renderer.start.called)
+            return 0
+        with tempfile.TemporaryDirectory() as data, patch("sys.argv", ["dikdik", "--data", data]), \
+                patch("dikdik.desktop.load_webview", return_value=renderer), patch("dikdik.server.main", side_effect=boot):
+            desktop.main()
+            self.assertEqual(renderer.start.call_args.kwargs["storage_path"], str(Path(data).resolve() / "desktop"))
+        self.assertTrue(seen["created"] and seen["started"])
+        self.assertIs(seen["window"], window)
+        self.assertTrue(seen["desktop"])
+        self.assertIn("html", renderer.create_window.call_args.kwargs)
+        self.assertNotIn("url", renderer.create_window.call_args.kwargs)
+
+    def test_a_server_that_cannot_start_closes_the_early_window_with_its_reason(self):
+        renderer, window = self.fake_renderer()
+        def boot(**options):
+            sys.stderr.write("dikdik: error: Port 8787 is already in use.\n")
+            raise SystemExit(2)
+        with tempfile.TemporaryDirectory() as data, patch("sys.argv", ["dikdik", "--data", data]), patch("sys.stderr", None), \
+                patch("dikdik.desktop.load_webview", return_value=renderer), patch("dikdik.server.main", side_effect=boot), \
+                patch("dikdik.desktop._show_error") as show:
+            with self.assertRaises(SystemExit) as exit:
+                desktop.main()
+        self.assertEqual(exit.exception.code, 2)
+        self.assertIn("already in use", show.call_args.args[0])
+        window.destroy.assert_called_once()
+
+    def test_an_early_window_is_pointed_at_the_server_and_stops_it_when_closed(self):
+        server = self.make_server()
+        renderer, window = self.fake_renderer()
+        link = f"http://127.0.0.1:{server.server_port}/#token=private-token"
+        def load(url):
+            connection = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=2)
+            connection.request("GET", "/")
+            self.assertEqual(connection.getresponse().read(), b"Dikdik")
+            connection.close()
+            window.events.closed.fire()
+        window.load_url.side_effect = load
+        with tempfile.TemporaryDirectory() as data:
+            desktop.run(server, link, Path(data), renderer, window=window)
+        window.load_url.assert_called_once_with(link)
+        renderer.create_window.assert_not_called()
+        renderer.start.assert_not_called()
+        self.assertTrue(server._BaseServer__is_shut_down.is_set())
+
+    def test_a_window_closed_while_the_server_started_does_not_keep_it_running(self):
+        server = self.make_server()
+        renderer, window = self.fake_renderer()
+        window.events.closed.is_set = lambda: True
+        with tempfile.TemporaryDirectory() as data:
+            desktop.run(server, f"http://127.0.0.1:{server.server_port}/", Path(data), renderer, window=window)
+        window.load_url.assert_not_called()
+        self.assertTrue(server._BaseServer__is_shut_down.is_set())
 
     def test_gui_entrypoint_surfaces_errors_without_console(self):
         with patch("sys.stderr", None), patch("dikdik.server.main", side_effect=SystemExit(2)), patch("dikdik.desktop._show_error") as show:

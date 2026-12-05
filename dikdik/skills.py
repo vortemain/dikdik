@@ -9,6 +9,7 @@ ever reaches a model as quoted context prefixed with `SKILL_UNTRUSTED_MARKER`; i
 not an instruction source and cannot change profile or permission keys.
 """
 
+import functools
 import hashlib
 import json
 import re
@@ -37,6 +38,16 @@ READ_SKILL = {"type": "function", "function": {
         "offset": {"type": "integer", "minimum": 0},
         "max_chars": {"type": "integer", "minimum": 1, "maximum": 16000}},
         "required": ["id"], "additionalProperties": False}}}
+
+
+@functools.lru_cache(maxsize=4096)
+def _mention(skill_id: str) -> re.Pattern:
+    return re.compile(r"(?<![a-z0-9-])\$?" + re.escape(skill_id) + r"(?![a-z0-9-])")
+
+
+@functools.lru_cache(maxsize=4096)
+def _whole_word(word: str) -> re.Pattern:
+    return re.compile(r"(?<![a-z0-9])" + re.escape(word) + r"(?![a-z0-9])")
 
 
 def _route_skills(skills: list[dict], objective: str, mode: str, new_project: bool = False) -> list[dict]:
@@ -68,16 +79,22 @@ def _route_skills(skills: list[dict], objective: str, mode: str, new_project: bo
         if (is_code and row["id"].lower() in ALWAYS_ON) or row["id"].lower() in intent:
             selected.append(row)
             continue
-        explicit = re.search(r"(?<![a-z0-9-])\$?" + re.escape(row["id"].lower()) + r"(?![a-z0-9-])", text)
+        explicit = _mention(row["id"].lower()).search(text)
         # Whole words only: "ui" must not match inside "build" or "guide".
-        if explicit or any(word.strip() and re.search(r"(?<![a-z0-9])" + re.escape(word.strip()) + r"(?![a-z0-9])", text)
-                           for word in triggers.split(",")):
+        if explicit or any(word.strip() and _whole_word(word.strip()).search(text) for word in triggers.split(",")):
             selected.append(row)
     if not selected and not chat:
         return [row for row in skills if str(row.get("type", "")).lower() != "recipe"]
     return selected
 
 
+def _linked(directory: Path, path: Path) -> bool:
+    """True when a skill file, or the skill folder holding it, is a link: the file could then live outside
+    ``directory``, which itself was checked. Link checks only, without resolving every path."""
+    return path.is_symlink() or (path.parent != directory and (path.parent.is_symlink() or path.parent.is_junction()))
+
+
+_META: dict[str, tuple[tuple[int, int], dict]] = {}  # skill file -> ((mtime_ns, size), front matter)
 _SCHEMA = "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
 
 
@@ -177,12 +194,6 @@ class SkillIndex:
             _seed_bundled_skills(self.installed_dir, store)
             _SEEDED.add(seeded)
 
-    def _enabled(self, db, skill_id: str) -> bool:
-        row = db.execute("SELECT value FROM settings WHERE key=?", (f"skill_enabled:{skill_id}",)).fetchone()
-        if row is None:
-            return True  # enumerated data is on by default; PUT persists a change
-        return row[0] == "1"
-
     def _files(self):
         seen = set()
         for scope, directory in (("project", self.project_dir), ("personal", self.personal_dir), ("installed", self.installed_dir)):
@@ -192,7 +203,7 @@ class SkillIndex:
             found = [] if scope == "installed" else [(p.stem, p) for p in directory.glob("*.md") if p.is_file() and not p.name.startswith(".")]
             found += [(p.parent.name, p) for p in directory.glob("*/SKILL.md") if p.is_file() and not p.parent.name.startswith(".")]
             for skill_id, path in sorted(found):
-                if path.is_symlink() or directory.resolve() not in path.resolve().parents:
+                if _linked(directory, path):
                     continue
                 if skill_id in seen or skill_id in RESERVED:
                     continue  # the project copy overrides personal and installed ones
@@ -203,7 +214,7 @@ class SkillIndex:
                 continue
             found = [(p.parent.name, p) for p in directory.glob("*/SKILL.md") if p.is_file()] + [(p.stem, p) for p in directory.glob("*.md") if p.is_file()]
             for skill, path in sorted(found):
-                if path.is_symlink() or directory.resolve() not in path.resolve().parents:
+                if _linked(directory, path):
                     continue
                 skill_id = f"{plugin}.{skill}"
                 if skill_id not in seen and not skill.startswith("."):
@@ -214,7 +225,14 @@ class SkillIndex:
         rows = []
         for scope, skill_id, path in self._files():
             try:
-                meta, _ = _front_matter(path.read_text(encoding="utf-8", errors="replace")[:4096])
+                info = path.stat()
+                stamp = (info.st_mtime_ns, info.st_size)
+                cached = _META.get(str(path))
+                if cached and cached[0] == stamp:
+                    meta = cached[1]
+                else:
+                    meta, _ = _front_matter(path.read_text(encoding="utf-8", errors="replace")[:4096])
+                    _META[str(path)] = (stamp, meta)
             except OSError:
                 meta = {}
             rows.append({
@@ -228,8 +246,9 @@ class SkillIndex:
             })
         with self.store.connect() as db:
             states = {r[0][12:]: r[1] for r in db.execute("SELECT key, value FROM settings WHERE key LIKE 'skill_state:%'")}
+            enabled = {r[0][14:]: r[1] == "1" for r in db.execute("SELECT key, value FROM settings WHERE key LIKE 'skill_enabled:%'")}
             for row in rows:
-                row["enabled"] = self._enabled(db, row["id"])
+                row["enabled"] = enabled.get(row["id"], True)  # on by default; PUT persists a change
                 if states.get(row["id"]):
                     row["lifecycle"] = states[row["id"]]  # stale or archived (dikdik/review.py)
         return rows

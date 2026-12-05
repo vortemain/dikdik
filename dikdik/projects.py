@@ -49,17 +49,30 @@ def program_root() -> Path | None:
         return None
 
 
+def _program_folder() -> Path | None:
+    root = program_root()
+    if root is None:
+        return None
+    try:
+        return Path(root).resolve()
+    except (OSError, ValueError):
+        return None
+
+
 def inside_program_folder(path: Path) -> bool:
     """True for Dikdik's own program folder and anything inside it. Ancestors stay
     allowed: a virtual-environment install must not make the user's project unopenable."""
-    root = program_root()
+    root = _program_folder()
     if root is None:
         return False
     try:
-        root = Path(root).resolve()
         target = Path(path).resolve()
     except (OSError, ValueError):
         return False
+    return _within(root, target)
+
+
+def _within(root: Path, target: Path) -> bool:
     return target == root or root in target.parents
 
 
@@ -176,7 +189,10 @@ class Projects:
         current = str(self.engine.root)
         recent = [entry for entry in self.engine.workspaces.list() if isinstance(entry, dict) and entry.get("path")]
         # Dikdik's own program folder may sit in the registry from before this rule; never offer it.
-        recent = [entry for entry in recent if not inside_program_folder(Path(str(entry["path"])))]
+        # Entries are stored resolved and open() checks again, so this compares without touching the disk.
+        program = _program_folder()
+        if program is not None:
+            recent = [entry for entry in recent if not _within(program, Path(str(entry["path"])))]
         return {"current": {"path": current, "name": Path(current).name},
                 "recent": [{"path": e["path"], "name": e.get("name") or Path(e["path"]).name,
                             "exists": Path(e["path"]).is_dir(), "current": e["path"] == current} for e in recent]}

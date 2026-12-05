@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import json
 import socket
+import ssl
 import threading
 import urllib.error
 import urllib.request
@@ -234,6 +235,21 @@ def prompt_cache_key(config: ModelConfig, messages: list[dict], tools: list[dict
     return "dikdik-" + hashlib.sha256(json.dumps([config.model, system, names]).encode()).hexdigest()[:32]
 
 
+_TLS: list[ssl.SSLContext] = []
+_TLS_LOCK = threading.Lock()
+
+
+def tls_context() -> ssl.SSLContext:
+    """One verifying client context for the process: building one loads the system
+    certificate store, which took about 0.3 s on every model request on Windows."""
+    with _TLS_LOCK:
+        if not _TLS:
+            context = ssl.create_default_context()
+            context.set_alpn_protocols(["http/1.1"])
+            _TLS.append(context)
+        return _TLS[0]
+
+
 def chat_completion(messages: list[dict], tools: list[dict] | None = None, max_tokens: int = 4096, config: ModelConfig | None = None,
                     on_text: Callable[[str], None] | None = None, cancel=None) -> dict:
     """A cancellable model request. Stop releases the task even while a provider is
@@ -323,7 +339,9 @@ def _chat_completion(messages, tools=None, max_tokens=4096, config=None, on_text
             def https_open(self, req):
                 return self.do_open(tracked(http.client.HTTPSConnection), req, context=self._context)
 
-        handlers.extend([HTTP(), HTTPS()])
+        handlers.extend([HTTP(), HTTPS(context=tls_context())])
+    else:
+        handlers.append(urllib.request.HTTPSHandler(context=tls_context()))
     options = config.options or {}
     if context_size(messages) > (options.get("context_limit_bytes") or 128000):  # attached images count as a fixed weight
         raise ProviderError("context_length", "Model context exceeds the configured limit; use a smaller approved workspace or increase the profile's context limit")

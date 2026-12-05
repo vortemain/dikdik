@@ -92,6 +92,31 @@ class RepositoryTests(unittest.TestCase):
         self.assertEqual(len(data["files"]) + len(data["large_files"]), 11000)
         self.assertEqual(len(inventory(self.root)), 1000)
 
+    def test_a_stopped_inventory_reads_no_more_files(self):
+        import threading
+        for index in range(50):
+            self.write(f"m{index:02}.py", "x = 1")
+        cancel = threading.Event()
+        cancel.set()
+        with patch("dikdik.repository._read_text", side_effect=AssertionError("file read")):
+            self.assertEqual(inventory(self.root, cancel=cancel), {})
+
+    def test_a_warm_inventory_hands_no_cached_file_to_the_readers(self):
+        for index in range(40):
+            self.write(f"m{index:02}.py", f"x = {index}\n")
+            os.utime(self.root / f"m{index:02}.py", (1_600_000_000, 1_600_000_000))
+        first = inventory(self.root)
+        with patch("dikdik.repository._speculative_read", side_effect=AssertionError("handed to a reader")):
+            self.assertEqual(inventory(self.root), first)
+
+    def test_inventory_keeps_its_order_and_limits_when_reading_in_parallel(self):
+        for index in range(300):
+            self.write(f"pkg{index % 7}/m{index:03}.py", f"value = {index}\n" + "#" * 30000)
+        files = inventory(self.root)
+        self.assertEqual(list(files), sorted(files))
+        self.assertLessEqual(sum(len(text) for text in files.values()), 8_000_000)
+        self.assertEqual(len(files), 266)
+
     def test_listing_the_project_does_not_open_its_files(self):
         self.write("app.py", "x = 1")
         self.write("pkg/test_app.py", "assert True")

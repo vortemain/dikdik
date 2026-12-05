@@ -5,11 +5,14 @@ import codecs
 import fnmatch
 import functools
 import hashlib
+import itertools
 import os
 import re
 import stat
+import threading
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path, PurePosixPath
 
 
@@ -189,9 +192,10 @@ def create_file(files: dict[str, str], path: str, content: str, *, limits: dict 
     return result
 
 
-def inventory(root: Path) -> dict[str, str]:
-    """Bounded initial cache; deferred files remain available to workspace tools. Ignores are conservative."""
-    if _rust_index is not None:
+def inventory(root: Path, cancel: threading.Event | None = None) -> dict[str, str]:
+    """Bounded initial cache; deferred files remain available to workspace tools. Ignores are conservative.
+    A set `cancel` stops reading at once and returns what was read so far."""
+    if _rust_index is not None and cancel is None:
         try:
             return _inventory_rust(root)
         except Exception:
@@ -199,7 +203,7 @@ def inventory(root: Path) -> dict[str, str]:
             # mismatch, semantic divergence) falls back to the canonical
             # Python walk. Correctness is never silently degraded.
             pass
-    return _inventory_python(root)
+    return _inventory_python(root, cancel)
 
 
 def _inventory_rust(root: Path) -> dict[str, str]:
@@ -217,6 +221,8 @@ def _inventory_rust(root: Path) -> dict[str, str]:
     return dict(sorted(files.items()))
 
 
+READ_THREADS = 8
+READ_BATCH = 64
 IGNORE_FILES = frozenset({".gitignore", ".dikdikignore"})
 UNSAFE_NAME = re.compile(r"[\x00-\x1f\\:]").search
 
@@ -332,19 +338,52 @@ def may_contain(path: str, needle: str, limit: int = 64 * 1024 * 1024) -> bool:
         return True
 
 
-def _inventory_python(root: Path) -> dict[str, str]:
+def _speculative_read(entry, info) -> str | None:
+    try:
+        return _read_text(entry.path, info.st_size, info.st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _inventory_python(root: Path, cancel: threading.Event | None = None) -> dict[str, str]:
+    # A file's first open after boot waits on the disk and on-access antivirus scanning;
+    # reading a batch at a time on several threads overlaps those waits.
     files: dict[str, str] = {}
     total = 0
-    for rel, entry in _text_entries(root):
-        if len(files) >= 1000:
-            break
-        info = entry.stat(follow_symlinks=False)
-        if info.st_size > MAX_TEXT_FILE_BYTES or total + info.st_size > 8_000_000:
-            continue
-        text = _read_text(entry.path, info.st_size, info.st_mtime_ns)
-        if text is not None:
-            files[rel] = text
-            total += len(text.encode("utf-8")) if not text.isascii() else len(text)
+    entries = _text_entries(root)
+    with ThreadPoolExecutor(max_workers=READ_THREADS, thread_name_prefix="dikdik-read") as pool:
+        while len(files) < 1000 and not (cancel is not None and cancel.is_set()):
+            batch = []
+            for rel, entry in itertools.islice(entries, READ_BATCH):
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if info.st_size <= MAX_TEXT_FILE_BYTES:
+                    batch.append((rel, entry, info))
+            if not batch:
+                break
+            reads = []
+            for _, entry, info in batch:
+                if total + info.st_size > 8_000_000:
+                    reads.append(None)
+                    continue
+                hit, text = _cached_text(entry.path, info.st_size, info.st_mtime_ns)
+                # A cached file is taken here: handing it to a reader costs more than the lookup.
+                reads.append((text,) if hit else pool.submit(_speculative_read, entry, info))
+            for (rel, entry, info), read in zip(batch, reads):
+                if len(files) >= 1000 or (cancel is not None and cancel.is_set()):
+                    break
+                if total + info.st_size > 8_000_000:
+                    continue
+                text = read[0] if isinstance(read, tuple) else read.result()
+                if text is not None:
+                    files[rel] = text
+                    total += len(text.encode("utf-8")) if not text.isascii() else len(text)
+            if cancel is not None and cancel.is_set():
+                for read in reads:
+                    if read is not None and not isinstance(read, tuple):
+                        read.cancel()
     return dict(sorted(files.items()))
 
 

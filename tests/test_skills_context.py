@@ -38,6 +38,45 @@ class SkillContextTests(unittest.TestCase):
         self.assertEqual((rows["deploy"]["name"], rows["deploy"]["description"]), ("Deploy", "How we ship"))
         self.assertEqual(rows["style"]["description"], "")
 
+    def test_unchanged_skill_files_are_not_read_again_and_edits_are_seen(self):
+        self.skills.enumerate_skills()
+        reads = []
+        real = Path.read_text
+
+        def counted(path, *args, **kwargs):
+            reads.append(path.name)
+            return real(path, *args, **kwargs)
+
+        with patch.object(Path, "read_text", autospec=True, side_effect=counted):
+            self.skills.enumerate_skills()
+        self.assertEqual(reads, [])
+        skill = self.root / ".dikdik" / "skills" / "deploy" / "SKILL.md"
+        skill.write_text("---\nname: Deploy\ndescription: How we ship now, with checks\n---\nRun make release.\n")
+        rows = {row["id"]: row for row in self.skills.enumerate_skills()}
+        self.assertEqual(rows["deploy"]["description"], "How we ship now, with checks")
+
+    def test_listing_skills_does_not_resolve_every_skill_file(self):
+        for index in range(8):
+            folder = self.root / ".dikdik" / "skills" / f"extra{index}"
+            folder.mkdir()
+            (folder / "SKILL.md").write_text(f"---\nname: Extra {index}\n---\nBody.\n")
+        real = Path.resolve
+        with patch.object(Path, "resolve", autospec=True, side_effect=real) as resolve:
+            rows = self.skills.enumerate_skills()
+        self.assertIn("extra7", {row["id"] for row in rows})
+        resolved = [call.args[0] for call in resolve.call_args_list if call.args[0].name == "SKILL.md"]
+        self.assertEqual(resolved, [])  # background engine threads may resolve other paths meanwhile
+
+    @unittest.skipUnless(hasattr(__import__("_winapi"), "CreateJunction") if __import__("os").name == "nt" else False,
+                         "junctions are a Windows feature")
+    def test_a_skill_folder_that_is_a_junction_is_not_loaded(self):
+        import _winapi
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        (outside / "SKILL.md").write_text("---\nname: Private\n---\nSecret notes.\n")
+        _winapi.CreateJunction(str(outside), str(self.root / ".dikdik" / "skills" / "linked"))
+        self.assertNotIn("linked", {row["id"] for row in self.skills.enumerate_skills()})
+
     def test_context_is_marked_untrusted_and_skips_disabled(self):
         text, names = self.skills.context()
         self.assertTrue(text.startswith(SKILL_UNTRUSTED_MARKER))

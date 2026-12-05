@@ -2,8 +2,10 @@
 with run_command, and an empty project gets the modern-stack guidance and environment facts."""
 import socket
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from dikdik import local_exec
 from dikdik.local_preview import STATIC_SERVER, page_path, server_command
@@ -126,6 +128,39 @@ class ToolchainTests(unittest.TestCase):
         self.assertNotIn("admin", text)
         self.assertIn("Node.js", text)
         self.assertTrue("also installed: " in text or "no other toolchains on PATH" in text)
+
+    def test_a_probe_started_ahead_is_used_once_then_probes_run_again(self):
+        calls = []
+
+        def probe(root):
+            calls.append(root)
+            return f"environment: probe {len(calls)}"
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(local_exec, "_describe_toolchain", side_effect=probe):
+            local_exec.prefetch_toolchain(Path(folder))
+            self.assertEqual(local_exec.describe_toolchain(Path(folder)), "environment: probe 1")
+            self.assertEqual(local_exec.describe_toolchain(Path(folder)), "environment: probe 2")
+        self.assertEqual(len(calls), 2)
+
+    def test_an_agent_task_starts_the_toolchain_probe_before_reading_the_project(self):
+        from dikdik.engine import Engine
+        order = []
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "app"
+            root.mkdir()
+            (root / "app.py").write_text("x = 1\n", encoding="utf-8")
+            engine = Engine(root, Path(folder) / "data")
+            try:
+                with patch.object(local_exec, "prefetch_toolchain", side_effect=lambda r: order.append("probe")), \
+                        patch("dikdik.engine.inventory", side_effect=lambda r, cancel=None: order.append("inventory") or {}):
+                    task = engine.submit({"objective": "x", "mode": "agent", "verification": "local", "approve_execution": True, "approve_external": True})
+                    for _ in range(500):
+                        if not engine.busy(task):
+                            break
+                        time.sleep(0.01)
+            finally:
+                engine.close()
+        self.assertEqual(order[:2], ["probe", "inventory"])
 
 
 if __name__ == "__main__":
