@@ -41,7 +41,7 @@ from .routing import RouterStore, choose as choose_route
 from .repository import approved_root, apply_edits, can_create_file, inventory, metadata, syntax_check, workspace_text
 from .workspace_files import WorkspaceFiles
 from .runners import detect_local_checks
-from .reasoning import EFFORTS, effort_options, lint_findings, resolve_effort
+from .reasoning import EFFORTS, SIMPLE, effort_options, lint_findings, resolve_effort
 from .secrets_store import SecretsError, SecretsStore
 from .skills import READ_SKILL, SkillIndex
 from .project_facts import ProjectFacts, outline as project_outline
@@ -1511,12 +1511,12 @@ class Engine:
         with self.lock:
             return task in self.active or bool(self.pending.get(task))
 
-    def _skills(self, task, objective="", mode="", files=None):
+    def _skills(self, task, objective="", mode="", files=None, simple=False):
         """Enabled skills for the model, routed by the request, recorded so the conversation shows which were used.
         With the project's files, an empty project (at most a README, licence or ignore file) also gets new-app guidance."""
         new_project = files is not None and all(NEW_PROJECT_FILES.fullmatch(Path(path).name) for path in files)
         try:
-            guidance, names = self.skills.context(objective, mode, new_project)
+            guidance, names = self.skills.context(objective, mode, new_project, simple)
         except OSError:
             return ""
         if names:
@@ -2128,7 +2128,8 @@ class Engine:
 
         profile = self._profile(request)
         model_id = self._model_for(task, request, profile)
-        guidance = self._skills(task, request.get("objective", ""), request.get("mode", ""), original) if profile is None or profile["use_skills"] else ""
+        simple = resolve_effort(request["objective"], request.get("effort"), bool(request.get("images") or request.get("attachments")))[0] == SIMPLE
+        guidance = self._skills(task, request.get("objective", ""), request.get("mode", ""), original, simple) if profile is None or profile["use_skills"] else ""
         notes = [{"role": "user", "content": f"Instructions from the user's agent profile “{profile['name']}”:\n{profile['instructions']}"}] if profile and profile["instructions"] else []
         orientation = project_outline(original, facts.load()) if local and not request.get("resume") else ""
         if orientation:
@@ -3066,6 +3067,7 @@ class Engine:
             workspace=workspace, images=images,
             describe_images=lambda urls: self.describe_image_urls(urls, model_name),
             conversation=True, checkpoint=chat_checkpoint, resume=request.get("resume"), effort=effort, effort_source=effort_source,
+            summary_model=CompatibleAgentModel(request["approve_external"], lambda: self.models.resolve(side_id), cancel=cancel) if side_id != model_id else None,
             shell=shell_fn, shell_tool=shell_tool,
             on_write=sync if writes else None,
             python=python_fn, python_tool=python_def,

@@ -279,10 +279,48 @@ PARALLEL_EDIT_TOOL = _tool("parallel_edit", "Split independent edits across 2-4 
                           {"units": {"type": "array", "minItems": 2, "maxItems": 4, "items": {"type": "object", "properties": {
                               "task": {"type": "string"}, "paths": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"type": "string"}}},
                               "required": ["task", "paths"], "additionalProperties": False}}}, ["units"])
+# Rarely needed tools are offered by name until the model loads one (load_tools) or calls it:
+# their full definitions otherwise ride along in every request of every run.
+DEFERRED_TOOLS = {tool["function"]["name"] for tool in BROWSER_ACTION_TOOLS} | {
+    "load_test", "fault_test", "dast_scan", "measure_performance", "repeat_command", "architecture_map",
+    "impacted_tests", "record_decision", "security_scan", "parallel_edit", "literature_search", "session_search", "statistics"}
+CHAT_DEFERRED_TOOLS = DEFERRED_TOOLS | {"quality_check", "release_gate", "record_requirements"}  # code-change checks
+DEFER_MIN_BYTES = 6000  # below this, deferring saves less than the extra step can cost
+LOAD_TOOLS = "load_tools"
+BROWSER_OPENERS = {"browse_url", "preview_app"}  # after these the prompt directs the model to the browser_* tools
+PASSED_OUTPUT_CHARS = 1500
+REPEAT_STUB_BYTES = 600
+SINGLE_READ_STEPS = 4
+COMPACTION_TARGET = 0.4  # of the limit; the gap to the trigger is how many steps run before the next compaction
+BATCH_HINT = ("Several steps in a row each read one thing, and every step re-sends the whole conversation. When you "
+              "already know the next files or searches you need, request them together: read_file with paths (up to 8), "
+              "and several search_text or list_files calls in one response.")
 TEST_KINDS = {"unittest", "bun_test", "npm_test", "cargo_test", "tests"}
 STATIC_CHECK_KINDS = {"typecheck", "lint", "build"}
 CONTEXT_LIMIT = 128 * 1024
 IMAGE_WEIGHT = 1024  # bytes an attached image counts for against the context bound
+
+
+def _summary(text: str, limit: int = 90) -> str:
+    """The first sentence of a tool description, within ``limit`` characters."""
+    first = re.split(r"(?<=[.:;])\s", text.strip(), maxsplit=1)[0].rstrip(".:;")
+    return first if len(first) <= limit else first[:limit - 1].rsplit(" ", 1)[0] + "…"
+
+
+def _load_tools_tool(deferred: list[dict]) -> dict:
+    listing = "\n".join(f"- {tool['function']['name']}: {_summary(tool['function'].get('description', ''))}" for tool in deferred)
+    return _tool(LOAD_TOOLS, "Load the full definitions of these tools by name; they are available from your next step. "
+                 "They are listed here only, to keep every request small. Load what the work needs, several at once:\n" + listing,
+                 {"names": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"type": "string"}}}, ["names"])
+
+
+def _passed_check(test: dict) -> dict:
+    """A passing check as the model needs it: the outcome and the end of its output. The full
+    log stays in the recorded check event; a failing check keeps all of its output."""
+    output = test.get("output")
+    if test.get("status") != "passed" or not isinstance(output, str) or len(output) <= PASSED_OUTPUT_CHARS:
+        return test
+    return {**test, "output": "[earlier passing output omitted]\n" + output[-PASSED_OUTPUT_CHARS:]}
 
 
 def _message_size(message: dict) -> int:
@@ -590,7 +628,7 @@ STUCK_HINTS = {
 PATH_TOOLS = {"list_files", "read_file", "search_text", "edit_file", "create_file"}
 FINISH_REFUSAL_LIMIT = 6
 CHECKLIST_QUIET_BATCHES = 2  # work batches without a Task List update before one reminder
-NOT_STEP_WORK = READS | {"task_tracker", "save_notes", "finish", "read_skill", "memory", "session_search", "read_plan", "write_plan"}
+NOT_STEP_WORK = READS | {LOAD_TOOLS, "task_tracker", "save_notes", "finish", "read_skill", "memory", "session_search", "read_plan", "write_plan"}
 
 
 def _open_steps(items) -> list[str]:
@@ -967,6 +1005,26 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
         dropped = ({"record_requirements"} if _open_steps((continuity or {}).get("reported_plan")) or _open_steps(reported_checklist)
                    else {"task_tracker", "record_requirements"})
         tools = [tool for tool in tools if tool["function"]["name"] not in dropped]
+    deferrable = CHAT_DEFERRED_TOOLS if conversation else DEFERRED_TOOLS
+    deferred = [tool for tool in tools if tool["function"]["name"] in deferrable]
+    if len(_json(deferred)) < DEFER_MIN_BYTES:
+        deferred = []
+    deferred_names = {tool["function"]["name"] for tool in deferred}
+    loaded: list[str] = []  # deferred tools whose definitions the model now receives
+    if deferred:
+        tools = tools + [_load_tools_tool(deferred)]
+
+    def offered() -> list[dict]:
+        return [tool for tool in tools if tool["function"]["name"] not in deferred_names or tool["function"]["name"] in loaded]
+
+    def load(names, reason: str) -> list[str]:
+        new = [name for name in dict.fromkeys(names) if name in deferred_names and name not in loaded]
+        if new:
+            loaded.extend(new)
+            event("tools_loaded", {"names": new, "reason": reason})
+        return new
+    single_reads = 0
+    batch_hinted = False
     for message in messages:
         if message.get("role") == "user" and isinstance(message.get("content"), str):
             observe_evidence(evidence, message["content"])  # what the user supplied may be cited
@@ -978,7 +1036,8 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
         _complete_tool_messages(messages)
         seen_reads = {key: count for key, count in resume.get("seen_reads", {}).items()
                       if isinstance(key, str) and type(count) is int and count > 0}
-        initial = messages[:next((i for i, message in enumerate(messages) if message.get("tool_calls")), len(messages))]
+        loaded.extend(name for name in dict.fromkeys(resume.get("loaded_tools") or []) if name in deferred_names)
+        initial =messages[:next((i for i, message in enumerate(messages) if message.get("tool_calls")), len(messages))]
         objective_message = resume.get("objective_message") or next((message for message in reversed(initial) if message.get("role") == "user"), objective_message)
         changes = resume.get("candidate_changes")
         if isinstance(changes, dict):  # rebuilt over the restored baseline below
@@ -1146,7 +1205,7 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                 "unverified_completion_allowed": unverified_completion is not None and unverified_completion == candidate,
                 "turn_originals": {path: baseline.get(path) for path in set(baseline) | set(candidate) if baseline.get(path) != candidate.get(path)},
                 "repairs": repairs, "seen_ids": sorted(seen_ids),
-                "seen_reads": seen_reads, "requirements": requirements,
+                "seen_reads": seen_reads, "requirements": requirements, "loaded_tools": list(loaded),
                 **({"workspace_originals": workspace.originals} if workspace else {})}
 
     def gate() -> dict:
@@ -1329,7 +1388,7 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
             audit: dict = {}
             summarize = lambda older, previous, missing: _checkpoint_update(
                 summary_model or model, messages[0], objective_message, older, previous, missing, task_kind, record_usage)
-            if _compact_context(messages, objective_message, state, target=int(context_limit * 0.5), files=candidate,
+            if _compact_context(messages, objective_message, state, target=int(context_limit * COMPACTION_TARGET), files=candidate,
                                 summarize=summarize, audit=audit):
                 flushed = False
                 event("context_compacted", {"before_bytes": size, "context_bytes": context_size(messages), "context_limit": context_limit,
@@ -1357,7 +1416,7 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
         try:
             # A deep copy prevents an adapter from modifying the canonical conversation.
             # tools is read-only by every adapter and is passed directly (no copy).
-            response = model.respond(copy.deepcopy(messages), tools)
+            response = model.respond(copy.deepcopy(messages), offered())
         except ProviderError as exc:
             stop = interrupted()
             if stop:
@@ -1537,6 +1596,11 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
         seen_ids.update(batch_ids)
         context_bytes += _message_size(assistant)
         messages.append(assistant)
+        single_reads = single_reads + 1 if len(calls) == 1 and calls[0].name in READS else 0
+        if single_reads >= SINGLE_READ_STEPS and not batch_hinted:
+            batch_hinted = True
+            pending_progress_hint = (pending_progress_hint + "\n\n" if pending_progress_hint else "") + BATCH_HINT
+            event("efficiency", {"reason": "one_read_per_step", "steps": single_reads})
         reject_batch = len(calls) > 1 and any(c.name == "finish" for c in calls)
         # WP13: when parallel_reads is on, read-only tool calls in this batch start
         # executing their I/O concurrently; their results are collected in order.
@@ -1624,6 +1688,16 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                     except Exception:
                         result = {"error": "The subagent failed"}
                     failed = "error" in result
+                elif call.name == LOAD_TOOLS:
+                    names = args["names"]
+                    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+                        raise ValueError("load_tools.names must be a list of tool names")
+                    unknown = sorted({name for name in names if name not in deferred_names})
+                    if unknown and len(unknown) == len(set(names)):
+                        raise ValueError("Not in the load_tools list: " + ", ".join(unknown[:10]) + ". Tools you already have need no loading.")
+                    new = load(names, "requested")
+                    result = {"loaded": new, **({"already_loaded": sorted(set(names) & set(loaded) - set(new))} if set(names) & set(loaded) - set(new) else {}),
+                              **({"unknown": unknown} if unknown else {}), "note": "Their full definitions are available from your next step."}
                 elif call.name == "list_files":
                     paths = sorted(set(candidate) | set(workspace.paths() if workspace else []))
                     folder = args.get("path", "").rstrip("/")
@@ -2130,7 +2204,7 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                                 test = {"kind": "unittest", "status": "inconclusive"}
                             checks.append(test)
                             event("check", test)
-                            result = {"checks": [check, test]}
+                            result = {"checks": [check, _passed_check(test)]}
                             if requested_verification and shell is not None and test["status"] == "not_run" and test.get("reason") == "missing_check_tool":
                                 failed = True
                                 result["note"] = "Required project tools are missing. Inspect the manifest and use run_command to install/restore the declared dependencies yourself, then call run_tests again. Do not hand these commands back to the user. Report the observed blocker if setup cannot succeed."
@@ -2198,6 +2272,10 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                     if finish_refusals >= FINISH_REFUSAL_LIMIT:
                         # Repeating finish cannot change its requirements; stop and say what blocks it.
                         terminal = ("blocked", f"Completion was refused {finish_refusals} times: {exc}")
+            if call.name in deferred_names:
+                load([call.name], "used")  # called by name: its definition now comes with the next request
+            if call.name in BROWSER_OPENERS and "error" not in result:
+                load([tool["function"]["name"] for tool in BROWSER_ACTION_TOOLS], "browser_opened")
             pulled = workspace.take_refreshed() if workspace is not None and hasattr(workspace, "take_refreshed") else {}
             if pulled:
                 # Someone else changed these files on disk. Their version becomes this turn's
@@ -2250,6 +2328,12 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                 batch_edits.add(call.arguments["path"])
                 batch_scan.add(call.arguments["path"])
             content = _model_text(call.name, result) or tool_output.content(result, _json(result), spill)
+            if not failed and call.name in READS | {"read_document"} and len(content.encode("utf-8")) > REPEAT_STUB_BYTES:
+                earlier = next((m for m in reversed(messages) if m.get("role") == "tool" and m.get("content") == content), None)
+                if earlier is not None:
+                    content = (f"[Unchanged: the same result as {call.name} call {earlier.get('tool_call_id')}, which is still "
+                               "earlier in this conversation. Use that text; it was not sent again.]")
+                    event("efficiency", {"reason": "repeat_read", "tool": call.name})
             context_bytes += _message_size({"role": "tool", "tool_call_id": call.id, "content": content})
             messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
             event("tool", {"phase": "end", "id": call.id, "name": call.name,

@@ -83,6 +83,13 @@ test("per-turn cost separates cached from fresh tokens and counts compactions", 
   expect(compactTokens(1_250_000)).toBe("1.25M");
 });
 
+test("a provider that cached nothing across repeated calls is named in the cost line", () => {
+  const call = (seq: number) => ev("agent_model", seq, { phase: "end", usage: { input_tokens: 9000, output_tokens: 100 } });
+  expect(turnCostText(turnCost([ev("running", 1), call(2), call(3), call(4)])))
+    .toBe("27.3k tokens · nothing cached by this provider · 3 model calls");
+  expect(turnCostText(turnCost([ev("running", 1), call(2), call(3)]))).toBe("18.2k tokens · 2 model calls");
+});
+
 test("messages typed during a run show whether they were read mid-run or sent afterwards", () => {
   const first = ev("user_message", 1, { text: "Shorter please", queued: true });
   const second = ev("user_message", 2, { text: "And in French", queued: true, attachments: true });

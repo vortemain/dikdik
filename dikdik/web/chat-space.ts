@@ -172,12 +172,17 @@ export function compactTokens(value: number): string {
   return `${(value / 1e6).toFixed(2).replace(/0$/, "")}M`;
 }
 
+// Enough repeated calls that a caching provider would have re-read the shared prefix from cache.
+const NO_CACHE_CALLS = 3, NO_CACHE_INPUT = 20000;
+
 /** One quiet line under a turn: "12.3k tokens · 9.8k cached · 2.5k fresh · 3 model calls · compacted once". */
 export function turnCostText(cost: TurnCost | null): string {
   if (!cost) return "";
   const parts: string[] = [];
   if (cost.total) parts.push(`${compactTokens(cost.total)} tokens`);
-  if (cost.hasCache && cost.input) parts.push(`${compactTokens(cost.cached)} cached`, `${compactTokens(cost.fresh)} fresh`);
+  if (cost.cached && cost.input) parts.push(`${compactTokens(cost.cached)} cached`, `${compactTokens(cost.fresh)} fresh`);
+  else if (cost.calls >= NO_CACHE_CALLS && cost.input >= NO_CACHE_INPUT) parts.push("nothing cached by this provider");
+  else if (cost.hasCache && cost.input) parts.push(`${compactTokens(cost.cached)} cached`, `${compactTokens(cost.fresh)} fresh`);
   if (cost.calls) parts.push(`${cost.calls} model call${cost.calls === 1 ? "" : "s"}`);
   if (cost.compactions) parts.push(cost.compactions === 1 ? "compacted once" : `compacted ${cost.compactions} times`);
   if (cost.cost !== undefined && cost.cost > 0) parts.push(`$${cost.cost < 1 ? cost.cost.toFixed(4) : cost.cost.toFixed(2)} reported`);

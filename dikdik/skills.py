@@ -39,9 +39,15 @@ READ_SKILL = {"type": "function", "function": {
         "required": ["id"], "additionalProperties": False}}}
 
 
-def _route_skills(skills: list[dict], objective: str, mode: str, new_project: bool = False) -> list[dict]:
+def _brief(description: str, limit: int = 90) -> str:
+    """A catalog line: the description's first sentence, within ``limit`` characters."""
+    first = re.split(r"(?<=[.;])\s", description.strip(), maxsplit=1)[0]
+    return first if len(first) <= limit else first[:limit - 1].rsplit(" ", 1)[0] + "…"
+
+
+def _route_skills(skills: list[dict], objective: str, mode: str, new_project: bool = False, simple: bool = False) -> list[dict]:
     """Select skills whose triggers match the request, plus a small always-on set
-    for code work. Without an objective, all enabled skills load (the Skills panel
+    for code work that is not a simple request. Without an objective, all enabled skills load (the Skills panel
     and simple agent tasks still see everything). An empty project always gets the
     new-app stack and scoping guidance, whatever words the request uses. A chat loads only
     skills its words match: it has no project, and the catalog still offers the rest on demand."""
@@ -65,7 +71,7 @@ def _route_skills(skills: list[dict], objective: str, mode: str, new_project: bo
         if not triggers:
             selected.append(row)  # a user skill with no triggers is always loaded — it is an explicit choice
             continue
-        if (is_code and row["id"].lower() in ALWAYS_ON) or row["id"].lower() in intent:
+        if (is_code and not simple and row["id"].lower() in ALWAYS_ON) or row["id"].lower() in intent:
             selected.append(row)
             continue
         explicit = re.search(r"(?<![a-z0-9-])\$?" + re.escape(row["id"].lower()) + r"(?![a-z0-9-])", text)
@@ -73,7 +79,7 @@ def _route_skills(skills: list[dict], objective: str, mode: str, new_project: bo
         if explicit or any(word.strip() and re.search(r"(?<![a-z0-9])" + re.escape(word.strip()) + r"(?![a-z0-9])", text)
                            for word in triggers.split(",")):
             selected.append(row)
-    if not selected and not chat:
+    if not selected and not chat and not simple:
         return [row for row in skills if str(row.get("type", "")).lower() != "recipe"]
     return selected
 
@@ -346,20 +352,20 @@ class SkillIndex:
             db.execute("DELETE FROM settings WHERE key=?", (f"skill_enabled:{skill_id}",))
         return 200, {"deleted": skill_id}
 
-    def context(self, objective: str = "", mode: str = "", new_project: bool = False) -> tuple[str, list[str]]:
+    def context(self, objective: str = "", mode: str = "", new_project: bool = False, simple: bool = False) -> tuple[str, list[str]]:
         """Enabled skills as one quoted, size-bounded block for a model, plus their names.
         When an objective is given, skills are routed by their `triggers` field so only
         the methodology relevant to this request is loaded — saving context and focusing
         the model on the practices that apply here."""
         all_skills = [row for row in self.enumerate_skills() if row["enabled"]]
-        selected = _route_skills(all_skills, objective, mode, new_project)
+        selected = _route_skills(all_skills, objective, mode, new_project, simple)
         selected.sort(key=lambda row: (row["scope"] == "installed", row["id"].lower() not in ALWAYS_ON))
         # Every enabled skill remains discoverable even if its body does not fit.
         if mode == "chat":  # a conversation needs the ids only; read_skill gives the guidance on demand
             catalog = "Skills you can load with read_skill when a task needs one: " + ", ".join(row["id"] for row in all_skills)
         else:
             catalog = "Available skills (use read_skill with the id for full guidance or resources):\n" + "\n".join(
-                f"- {row['id']}: {row['description'][:160]}" for row in all_skills)
+                f"- {row['id']}: {_brief(row['description'])}" for row in all_skills)
         if len(catalog.encode()) > CONTEXT_LIMIT // 2:
             catalog = "Available skill ids (use read_skill for guidance):\n" + ", ".join(row["id"] for row in all_skills)
         if len(catalog.encode()) > CONTEXT_LIMIT // 2:

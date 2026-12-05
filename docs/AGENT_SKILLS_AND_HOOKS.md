@@ -106,7 +106,9 @@ existing 24 KiB content budget (plus the fixed trust preamble). Core methodology
 user/plugin guidance have priority over other installed bodies. A body that does
 not fit is skipped without hiding subsequent smaller bodies. A catalog beyond half
 the budget falls back to ids, and exceptionally large catalogs are explicitly
-labelled truncated rather than silently presented as complete.
+labelled truncated rather than silently presented as complete. A request classified as
+simple gets the catalog and trigger-matched bodies only: no always-on body, and no fallback
+to every body when nothing matches.
 
 Use `$skill-id` or the id in the objective for explicit activation. Native agents,
 planners and read-only helpers receive `read_skill` when profile skills are enabled:

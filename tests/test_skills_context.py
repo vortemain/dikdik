@@ -65,6 +65,17 @@ class SkillContextTests(unittest.TestCase):
         # A simple question loads nothing specific
         text, names = self.skills.context("What is 2 + 2?", "agent")
         self.assertIn("planning", names)  # always-on fallback for code mode
+        # ...unless the request is simple: a greeting needs no planning method
+        text, names = self.skills.context("hi", "agent", simple=True)
+        self.assertEqual(sorted(names), ["Deploy", "style"])  # only the user skills without triggers
+        self.assertNotIn("## Skill: planning", text)
+        self.assertIn("- planning:", text)  # still discoverable through read_skill
+
+    def test_agent_catalog_lines_stay_short(self):
+        text, _ = self.skills.context("hi", "agent", simple=True)
+        lines = [line for line in text.splitlines() if line.startswith("- ")]
+        self.assertTrue(lines)
+        self.assertTrue(all(len(line.split(": ", 1)[1]) <= 90 for line in lines), lines)
 
     def test_secure_coding_guidance_loads_for_code_writing(self):
         for objective in ("Write a script that uploads files to the API", "Add a SQL query for the orders endpoint",
