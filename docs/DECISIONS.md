@@ -262,3 +262,39 @@ Decision, matching how current coding agents work:
 
 Consequences: more tasks finish with `tests_verified: false`, reported honestly, instead of
 looping or ending blocked. Reviewers should read the `changed_tests` gate.
+
+## ADR-011: Web research through Dikdik Search and the services the user connects (2026-12-05)
+
+The owner wants research as good as the best coding agents, with nothing for users to set
+up and no paid search APIs (the project is open source and the owner will not pay per
+search). The owner also asked to remove the keyless DuckDuckGo (HTML scraping) and
+Wikipedia fallback added in 0.5.1, judging its results not good enough.
+
+- **Dikdik Search** is a separate web service run by the owner: self-hosted SearXNG and
+  Firecrawl behind a small gateway, deployed on the owner's server. By the owner's
+  choice its code is not part of this repository; Dikdik only calls its HTTP API
+  (`/v1/register`, `/v1/search`, `/v1/read`). Each install registers once for an
+  anonymous token (sealed as `research.dikdik-token`). The address is a build constant
+  (`https://search.digikenya.co.ke`) that the `DIKDIK_SEARCH_URL` environment variable
+  overrides; `off` removes the service, and the test suite sets that so tests never
+  reach it. It is on by default when present, with a Turn off switch in
+  Settings → Web research. This reverses, for search only, the 2026-11-02 removal of
+  the sponsored gateway, at the owner's request: queries now leave the computer by
+  default, which Settings and `docs/WEB_RESEARCH.md` say plainly.
+- `web_search` tries Tavily (user key, optional), then Dikdik Search, then the user's own
+  SearXNG and Firecrawl (Advanced). A failing service is skipped silently; its problem is
+  shown in Settings, not in the conversation. With no service available `web_search` is
+  not offered and the chat prompt says live search is off.
+- `web_fetch` uses the user's own Firecrawl when connected, otherwise the built-in
+  public fetcher on this computer, and only for refused or near-empty pages asks Dikdik
+  Search, then Tavily. Readable pages never leave the computer. Targets pass the
+  public-address checks before any service is called.
+- All calls use the standard library, no proxy and no redirects (credentials never follow
+  one), with bounded responses. No new runtime dependency and no Docker in Dikdik
+  (ADR-007). Keys and addresses are saved encrypted under `research.*`, hidden from the
+  API-keys list; the Tavily key moved from session-only to saved, like provider keys.
+- Web research has its own Settings section instead of a panel under Models.
+
+Consequence: research quality for most users depends on the owner's Dikdik Search
+deployment and the engines SearXNG can reach from one server address; Tavily and the
+Advanced services remain for users who want their own.

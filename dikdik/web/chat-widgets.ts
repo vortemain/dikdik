@@ -24,7 +24,7 @@ export const TOOL_LABELS: Record<string, [string, string, string]> = {
   write_plan: ["pencil", "Wrote the plan", ""],
   read_plan: ["book", "Read the plan", ""],
   browse_url: ["globe", "Opened", "url"],
-  web_search: ["search", "Researched with Tavily", "query"],
+  web_search: ["search", "Searched the web", "query"],
   web_fetch: ["globe", "Fetched page", "url"],
   read_document: ["file", "Read", "path"],
   read_image: ["eye", "Read", "path"],

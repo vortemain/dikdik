@@ -89,7 +89,7 @@ export function toolTimings(events: TaskEvent[]): Map<number, ToolTiming> {
   return out;
 }
 
-const READ_VERBS = new Set(["Read", "Searched", "Listed files", "Fetched page", "Researched with Tavily", "Looked up"]);
+const READ_VERBS = new Set(["Read", "Searched", "Listed files", "Fetched page", "Searched the web", "Looked up"]);
 /** Reads, searches and lookups fold together; edits, commands and checks stay one row each. */
 export function groupable(verb: string): boolean { return READ_VERBS.has(verb); }
 
@@ -116,7 +116,7 @@ function phrase(verb: string, targets: string[]): string {
   if (verb === "Searched") return `searched ${times(count)}`;
   if (verb === "Listed files") return count === 1 ? "listed files" : `listed files ${times(count)}`;
   if (verb === "Fetched page") return count === 1 ? "fetched 1 page" : `fetched ${count} pages`;
-  if (verb === "Researched with Tavily") return `searched the web ${times(count)}`;
+  if (verb === "Searched the web") return `searched the web ${times(count)}`;
   return `${verb.toLowerCase()} ${times(count)}`;
 }
 

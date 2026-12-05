@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from .agent import BROWSER_ACTION_TOOLS, BROWSER_TOOL, SHELL_TOOL, TOOLS, WEB_FETCH_TOOL
 from .browser_network import public_url
-from . import host_browser, tool_output
+from . import host_browser, research, tool_output
 from .interactive_browser import BrowserSessions, available as interactive_available, web_fetch
 from .planning import TASK_TRACKER, WRITE_PLAN, READ_PLAN
 from . import migrations
@@ -303,7 +303,7 @@ class BrowserService:
         if cached and now - cached[0] < PAGE_SECONDS:
             page = cached[1]
         else:
-            page = web_fetch(url)
+            page = research.fetch(self.engine.models.secrets, url, web_fetch)
             with self._lock:
                 self._pages[key] = (now, page)
                 for old in sorted(self._pages, key=lambda item: self._pages[item][0])[:-PAGE_CACHE]:
