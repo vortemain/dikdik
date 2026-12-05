@@ -184,6 +184,20 @@ class LocalModeTests(unittest.TestCase):
         self.assertIn("a + b", self.calc())
         self.assertEqual((self.root / "test_legacy.py").read_text(encoding="utf-8"), broken)
 
+    def test_a_docs_change_without_tests_is_recorded_quietly(self):
+        for name in ("calc.py", "test_calc.py"):
+            (self.root / name).unlink()
+        (self.root / "README.md").write_text("# Demo\n", encoding="utf-8")
+        edit = call(1, "edit_file", path="README.md", before="# Demo", after="# Demo\n\nLatest Python: 3.x")
+        task, state = self.run_task(Script([edit, call(2, "run_tests"), call(3, "finish"), ModelResponse("Added it.", [])]))
+        self.assertEqual(state["state"], "completed", state["result"])
+        result = state["result"]
+        self.assertFalse(result["tests_verified"])  # the evidence stays, never upgraded to a pass
+        self.assertEqual(result["verification_level"], "unavailable")
+        self.assertIn("No tests or checks ran", result["limitations"])
+        self.assertNotIn("install/configure", result["limitations"])
+        self.assertNotIn("no test or check pass is claimed", result["limitations"])
+
     def test_a_new_failure_still_fails_even_when_others_already_failed(self):
         (self.root / "calc.py").write_bytes(b"def add(a, b):\n    return a + b\n")
         (self.root / "test_legacy.py").write_text("import unittest\n\nclass Old(unittest.TestCase):\n    def test_legacy(self):\n        self.assertEqual(1, 2)\n", encoding="utf-8")

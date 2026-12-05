@@ -1063,6 +1063,9 @@ pre.numbered .ln::before { content: attr(data-n); position: absolute; left: 0; w
 .context-meter.context-high #context-fill { background: var(--warn); }
 .model-pill.override { color: var(--accent); }
 .result-usage { margin: 0; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.result-checks { font-size: 12px; color: var(--faint); }
+.result-checks summary { cursor: pointer; width: fit-content; }
+.result-checks p { margin: 4px 0 0; line-height: 1.5; }
 .turn-branch { margin-left: 8px; opacity: 0; transition: opacity .15s; }
 .msg-turn-note:hover .turn-branch, .turn-branch:focus-visible { opacity: 1; }
 .state-pill.state-paused { background: var(--warn-soft); color: var(--warn); }

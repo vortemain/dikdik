@@ -1,4 +1,4 @@
-import { browserHistory, browserView, displayUrl, buildTaskRequest, commandActivity, conversationLabel, eventsToChat, fileStatusLabel, isTerminal, modePolicy, parseMode, parsePlan, parsePlans, parseVerification, planStatus, planTitle, resultStatus, reviewDiff, taskChecklist, terminalTranscript, transcriptMarkdown } from "./contracts";
+import { browserHistory, browserView, displayUrl, buildTaskRequest, commandActivity, conversationLabel, eventsToChat, fileStatusLabel, isTerminal, modePolicy, parseMode, parsePlan, parsePlans, parseVerification, planStatus, planTitle, resultStatus, reviewDiff, verificationNote, taskChecklist, terminalTranscript, transcriptMarkdown } from "./contracts";
 import { codeLanguage, isCodeTool } from "./contracts";
 import { attachmentList, confirmationForRunMode, contextUsage, costProjection, goalState, isResumable, openConfirmations, openQuestions, parseGoal, parseSlash, questionAnswer, slashMatches, usageMetrics } from "./contracts";
 import { buildAutomation, describeSchedule, parseAutomations, parseRunSummaries } from "./contracts";
@@ -245,11 +245,14 @@ function resultCard(msg: ChatMessage): HTMLLIElement {
   const direct = result?.direct === true;
   if (direct && state === "completed") titles.completed = result?.source_modified === true ? "Changed in your files" : "Done";
   head.append(badge, make("span", "result-title", titles[state] ?? `Task ${state}`));
-  if (state === "completed") {
-    const verified = result?.tests_verified === true;
-    head.append(make("span", verified ? "verify-badge verified" : "verify-badge", verified ? "Tests passed" : "Not test-verified"));
-  }
+  if (state === "completed" && result?.tests_verified === true) head.append(make("span", "verify-badge verified", "Tests passed"));
   card.append(head, make("p", "result-text", resultStatus(state, result)));
+  const checked = verificationNote(state, result);
+  if (checked) {
+    const fold = make("details", "result-checks");
+    fold.append(make("summary", "", "Checks"), make("p", "", checked));
+    card.append(fold);
+  }
   if (usageText(msg.details)) card.append(make("p", "result-usage", usageText(msg.details)));
   const spent = turnCostText(turnCost(liveEvents, messageSeq(msg) ?? undefined));
   if (spent) card.append(make("p", "result-usage turn-cost", spent));

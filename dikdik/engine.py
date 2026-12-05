@@ -2565,13 +2565,14 @@ class Engine:
                                           + ("Tests ran on this computer." if outcome.checks and any(c.get("runs_on") for c in outcome.checks if isinstance(c, dict))
                                              else "No tests were run.")})
             if (outcome.transcript or {}).get("verified_kind") == "checks":
-                result["limitations"] = ("Changes are in your workspace; Undo restores the latest edit checkpoint. "
-                                         "Available project checks ran on this computer. No automated test suite was detected; this is not test-verified.")
+                result["limitations"] = ("Changed directly in your files on this computer; Undo puts back what this turn changed. "
+                                         "Project checks passed on this computer. The project has no test suite, so no tests ran.")
             elif (outcome.transcript or {}).get("verified_kind") == "no_new_failures":
                 result["limitations"] = ("Changes are in your workspace. Tests ran on this computer: some were already failing before this change "
                                          "and still fail (see checks), and nothing new fails. This is not a full test pass.")
             elif (outcome.transcript or {}).get("verified_kind") == "unavailable":
-                result["limitations"] = "Changes are in your workspace. Automated validation was unavailable; no test or check pass is claimed. Review the change and install/configure project validation tools before relying on it."
+                result["limitations"] = ("Changed directly in your files on this computer; Undo puts back what this turn changed. "
+                                         "No tests or checks ran: the project has none set up, or their tool is not installed.")
             if outcome.transcript is not None:
                 checkpoint(outcome.transcript)
             if conflicts:

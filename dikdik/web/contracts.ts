@@ -1838,15 +1838,30 @@ export function skillsPanel({ root, create, request }: M4PanelDom): M4PanelHandl
 }
 
 
+function checkSummary(result: TaskResult): string {
+  return (Array.isArray(result.checks) ? result.checks : []).filter(check => check && typeof check.kind === "string" && typeof check.status === "string").map(check => `${check.kind}: ${check.status}`).join(" · ");
+}
+
+// What the host could and could not check for a completed change: shown folded away on the result card.
+export function verificationNote(state: string, result?: TaskResult | null): string {
+  if (state !== "completed" || !result || result.browser_session || result.tests_verified === true) return "";
+  if (result.verification_level === "checks") return "Project checks passed. The project has no test suite, so no tests ran.";
+  if (result.verification_level === "no_new_failures") return "Tests ran. Some were already failing before this change and still fail; nothing new fails.";
+  if (result.verification_level === "unavailable") return "No tests or checks ran: the project has none set up, or their tool is not installed.";
+  const checks = checkSummary(result);
+  return checks ? `No tests ran. Checks: ${checks}.` : "No tests ran.";
+}
+
 export function resultStatus(state: string, result?: TaskResult | null): string {
   if (result?.browser_session) return "Workspace browser session ready.";
   if (result && typeof result.error === "string" && result.error) return result.error;
   if (state === "paused") return result?.pause_reason || "Paused. Resume to continue from the exact step where it stopped.";
   if (result?.tests_verified === true) return "Tests passed on this computer. Review the diff; this is not proof of every acceptance criterion.";
-    if (state === "completed" && result?.verification_level === "checks") return "Available project checks passed. No automated test suite was detected. Review the changes; this is not test-verified.";
-    if (state === "completed" && result?.verification_level === "unavailable") return "Change applied. Automated validation was unavailable; no test or check pass is claimed. Review the recorded limitations.";
+  if (state === "completed" && result) {
+    return result.source_modified === true ? "Your files are updated; Undo puts back what this turn changed." : "Review the changes.";
+  }
   if (result) {
-    const checks = (Array.isArray(result.checks) ? result.checks : []).filter(check => check && typeof check.kind === "string" && typeof check.status === "string").map(check => `${check.kind}: ${check.status}`).join(" · ");
+    const checks = checkSummary(result);
     return `NOT TEST-VERIFIED. ${checks ? checks + ". " : ""}${result.source_modified === true ? "Changes were made in your files." : "Source repository unchanged."} Inspect the check evidence above.`;
   }
   return isTerminal(state)
