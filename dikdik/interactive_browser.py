@@ -27,8 +27,12 @@ def available():
     return importlib.util.find_spec("playwright") is not None
 
 
+PAGE_LIMIT = 200_000  # characters of one page kept for reading in windows (tool_output.page_window)
+
+
 def web_fetch(url):
-    """Bounded public GET with redirect validation and no browser/account cookies."""
+    """Bounded public GET with redirect validation and no browser/account cookies. HTML becomes
+    its main content as text; the model is sent a window of it at a time."""
     url = public_url(url)
     for _ in range(6):
         response = fetch_public(url)
@@ -39,9 +43,9 @@ def web_fetch(url):
         if not (mime.startswith("text/") or "json" in mime or "xml" in mime):
             raise ValueError("web_fetch supports text, HTML, XML and JSON resources")
         raw = base64.b64decode(response["body"]).decode("utf-8", errors="replace")
-        title, text = page_text(raw) if "html" in mime else ("", raw[:20000])
+        title, text = page_text(raw, PAGE_LIMIT, main=True) if "html" in mime else ("", raw[:PAGE_LIMIT])
         return {"url": url, "status": response["status"], "title": title, "text": text,
-                "content_type": mime, "untrusted": True, "truncated": len(raw) > 20000}
+                "content_type": mime, "untrusted": True, "truncated": len(text) >= PAGE_LIMIT}
     raise ValueError("Too many web redirects")
 
 
