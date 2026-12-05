@@ -74,13 +74,14 @@ class AgentEfficiencyTests(unittest.TestCase):
         self.assertFalse(result.tests_verified)
         self.assertEqual([c['status'] for c in result.checks if c['kind'] == 'tests'], ['passed', 'failed'])
 
-    def test_shell_cannot_finish_using_verification_from_before_the_command(self):
+    def test_a_command_after_the_tests_does_not_claim_their_pass(self):
+        # The model may finish on a command it ran after its change, but the earlier pass is not reported.
         result = self.run_script([self.edit(), call('test1', 'run_tests'),
                                   call('install', 'run_command', command='npm install'),
                                   call('finish', 'finish')],
                                  budget=agent.AgentBudget(max_model_calls=4),
                                  shell=lambda *args: {'status': 'passed', 'changed': {}})
-        self.assertEqual(result.state, 'paused')
+        self.assertEqual(result.state, 'completed', result.error)
         self.assertFalse(result.tests_verified)
 
     def test_crlf_project_edit_succeeds_on_the_first_attempt(self):
@@ -101,13 +102,13 @@ class AgentEfficiencyTests(unittest.TestCase):
         rewritten = [data['observation'] for kind, data in self.events if kind == 'tool' and data.get('phase') == 'end' and data['id'] == 'rewrite']
         self.assertEqual(rewritten[0]['rewritten'], 'src/routes/index.tsx')
 
-    def test_overwrite_keeps_tests_protected(self):
+    def test_overwriting_an_existing_test_is_allowed_and_flagged(self):
         self.original['tests/test_nav.py'] = 'assert True\n'
-        result = self.run_script([call('rewrite', 'create_file', path='tests/test_nav.py', overwrite=True, content='pass\n'),
-                                  agent.ModelResponse('Could not change the test.', [])])
-        self.assertEqual(result.files['tests/test_nav.py'], 'assert True\n')
-        errors = [data['observation'].get('error', '') for kind, data in self.events if kind == 'tool' and data.get('phase') == 'end']
-        self.assertIn('protected', errors[0])
+        result = self.run_script([call('rewrite', 'create_file', path='tests/test_nav.py', overwrite=True, content='assert 1 == 1\n'),
+                                  agent.ModelResponse('Rewrote the nav test.', [])])
+        self.assertEqual(result.files['tests/test_nav.py'], 'assert 1 == 1\n')
+        notes = [data['observation'].get('note', '') for kind, data in self.events if kind == 'tool' and data.get('phase') == 'end']
+        self.assertIn('existing test', notes[0])
 
     def test_unrelated_preexisting_parse_quirks_do_not_block_completion(self):
         # A project whose untouched TSX the brace checker cannot parse must still let an edit finish.

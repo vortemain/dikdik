@@ -70,6 +70,19 @@ URLs remain blocked. Preview execution requires the task's local execution and
 browser permissions and a profile that permits shell/browser work. Auto proceeds
 without per-tool prompts; explicit permission rules and the browser switch still apply.
 
+The model decides when a preview is worth running. No word in the request forces
+one, and finishing never waits for a preview: the tool description and the system
+prompt's "Choosing verification" section say to preview changes to what a page
+renders or how a browser flow behaves, and to prove backend, script, build and
+terminal work by running it (`run_tests`, `run_command`). A task that only ran
+commands on the computer and changed no files can finish without the project's
+checks, unless those checks already ran on the same files without passing. A
+passing preview of the current revision still lets a change finish when the
+project has no automated checks. When the agent's own preview rendered the current
+files with problems, it cannot finish as if the page works: it is asked once to fix
+and preview again or report the problems, and a second plain reply ends the task
+blocked.
+
 ## Public browsing
 
 `web_fetch` returns real text, HTML or JSON through a bounded, credential-free

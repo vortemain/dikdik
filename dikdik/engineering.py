@@ -429,7 +429,7 @@ def quality(candidate: dict[str, str], baseline: dict[str, str]) -> dict:
 def release_gate(requirements: list[dict], checks: list[dict], tests_current: bool, verification_available: bool,
                  candidate: dict[str, str], baseline: dict[str, str], preview: dict | None = None,
                  performance: dict | None = None, stability: dict | None = None, dast: dict | None = None,
-                 resilience: dict | None = None) -> dict:
+                 resilience: dict | None = None, changed_tests: list[str] | None = None) -> dict:
     gates = []
     last = next((c for c in reversed(checks) if c.get("kind") != "python_syntax"), None)
     if tests_current:
@@ -497,6 +497,11 @@ def release_gate(requirements: list[dict], checks: list[dict], tests_current: bo
         else:
             gates.append({"gate": "dynamic_security", "status": "PASS", "detail": f"No critical or high findings across {len(dast.get('pages', []))} page(s)"
                           + (f"; {counts['medium']} medium" if counts.get("medium") else "")})
+
+    if changed_tests:
+        gates.append({"gate": "changed_tests", "status": "RISK",
+                      "detail": f"{len(changed_tests)} existing test file(s) changed; review that they still check the intended behaviour: "
+                                + ", ".join(changed_tests[:10])})
 
     if resilience:
         broken = [r for r in resilience.get("results", []) if r.get("status") != "PASS"]

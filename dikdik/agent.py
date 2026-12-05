@@ -22,7 +22,7 @@ from .model_limits import MAX_MODEL_TEXT_BYTES, MAX_TOOL_ARGUMENT_BYTES
 from .context_memory import FLUSH_NOTE, MARKER as CONTINUITY_MARKER, PLAN_MARKER, READS, compact, compact_prompt, encoded, merge_checkpoint
 from .reasoning import (DEEP, EFFORTS, SIMPLE, SIMPLE_NOTE, StuckDetector, answer_problems, caveat, classify_effort,
                         correction, observe_evidence)
-from .workflow import command_handoff, explanatory, interaction_request, verification_request, visual_request, work_request
+from .workflow import command_handoff, explanatory, interaction_request, verification_request, work_request
 import io
 
 
@@ -122,7 +122,7 @@ TOOLS = [
           "(a list of {before, after}) to make several replacements in that file at once; all apply or none do. "
           "Copy 'before' text from read_file output without its line-number prefix; line endings (LF/CRLF) are "
           "matched automatically and the file keeps its own. Include enough surrounding lines to make each match "
-          "unique. Existing tests are protected.",
+          "unique. Change an existing test only when the requested behaviour changes, and say why in your report.",
           {"path": {"type": "string"}, "before": {"type": "string"}, "after": {"type": "string"},
            "edits": {"type": "array", "minItems": 1, "maxItems": 20, "items": {
                "type": "object", "properties": {"before": {"type": "string"}, "after": {"type": "string"}},
@@ -245,6 +245,8 @@ BROWSER_ACTION_TOOLS = [BROWSER_SNAPSHOT_TOOL, BROWSER_CLICK_TOOL, BROWSER_TYPE_
                         BROWSER_INSPECT_TOOL, BROWSER_EVALUATE_TOOL, BROWSER_CONSOLE_TOOL, BROWSER_NETWORK_TOOL]
 PREVIEW_TOOL = _tool("preview_app", "Start the project's local dev server, render the page in a real browser at desktop "
     "(1440px) and mobile (390px) width, and optionally exercise controls with expected text. The server is stopped afterwards. "
+    "Use it when a change affects what a page renders or how a user flow behaves in the browser; backend, script, build and "
+    "terminal work needs no preview. "
     "command is the dev server command with {port} for the port Dikdik assigns (check package scripts first); "
     "preview_app starts and stops the server, so never start one with run_command. Omit command for a static site "
     "with index.html. path is the URL path to open, default /. Reports an automated WCAG 2.2 accessibility audit (names, labels, contrast, target size, focus; serious failures fail the preview), a comparison with the owner-accepted visual baseline, runtime errors, "
@@ -629,6 +631,15 @@ PATH_TOOLS = {"list_files", "read_file", "search_text", "edit_file", "create_fil
 FINISH_REFUSAL_LIMIT = 6
 CHECKLIST_QUIET_BATCHES = 2  # work batches without a Task List update before one reminder
 NOT_STEP_WORK = READS | {LOAD_TOOLS, "task_tracker", "save_notes", "finish", "read_skill", "memory", "session_search", "read_plan", "write_plan"}
+# Running something on this computer is the work of a terminal task, and its own check.
+UNCHECKED = ("You changed files and have not checked them since. Check the change in the way that fits it: run_tests for "
+             "the project's tests, run_command for a command, script or build, preview_app for a page. Then finish.")
+TEST_CHANGED = ("You changed an existing test. Keep what it checks unless the request changes that behaviour, and say in your "
+                "final report which tests you changed and why; the release gate lists them for review.")
+PREVIEW_FAILED = ("Your browser preview of the current files found problems. Fix them and preview again, or, if they "
+                  "cannot be fixed here, report them plainly as unresolved; do not describe the page as working.")
+EXECUTION_TOOLS = {"run_command", "run_python", "run_code", "command_process", "preview_app", "browse_url",
+                   "measure_performance", "repeat_command", "load_test", "dast_scan", "fault_test"}
 
 
 def _open_steps(items) -> list[str]:
@@ -883,7 +894,13 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
     # A chat verifies by running code itself; the project test gate is for workspace changes.
     requested_verification = not read_only and not conversation and verification_request(objective)
     requested_interaction = interaction_request(objective)
-    requested_preview = not read_only and "preview_app" in extra_names and (visual_request(objective) or requested_interaction)
+    executed = False  # this turn ran something on the computer (a command, a preview)
+    check_outstanding = False  # the project's checks last ran on these files without passing
+    preview_failed_revision = None  # the model's own preview of these files found problems
+    checked_revision = None  # the model ran a check (a command, a preview, passing tests) on these files
+    tests_failed_revision = None  # the project's checks failed on these files: a pass or a repair is needed
+    ran_since_failure = False  # something ran after the last failed check, so rerunning it may differ
+    changed_tests: set[str] = set()  # existing tests this turn changed, shown in the release gate
     preview_revision = None
     # Step-by-step testing of the running app (browse_url + browser_* tools) also proves an
     # interaction: a passing preview_app for the revision (layout, accessibility, both widths)
@@ -1137,10 +1154,11 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
             '\nTask ownership: carry the requested work through inspection, implementation, execution, repair and relevant verification. '
             'Use available authorized tools yourself; do not give the user runnable setup, test or build commands as unfinished work. '
             'Stay within the request; publishing, deployment and unrelated destructive cleanup require explicit user authorization. '
-            'Change files only inside this project. Never modify Dikdik itself or other folders; if a Dikdik tool fails with an internal error, report it as a blocker. '
+            'Work inside this project by default. When the request needs a change outside this project (the user\'s own settings such as '
+            '~/.ssh/config, a tool on PATH, another folder), make it with run_command using absolute paths if the user asked for it; otherwise '
+            'ask with ask_question first, and report every outside change. Never modify Dikdik itself; if a Dikdik tool fails with an internal error, report it as a blocker. '
             'Ask only for missing information, credentials or a concrete capability you actually lack; never ask whether to proceed with authorized work. '
-            'Choose checks from the request: reproduce bugs and test the affected behavior; for UI/design work use preview_app when offered, '
-            'check desktop/mobile layout and exercise the requested controls with expected results. A build or test pass alone does not prove a design works. '
+            'Choose checks from the request: reproduce bugs and test the affected behavior. '
             'Inspect real failures, repair them, then recheck the changed behavior. Keep checks proportional to the request. '
             'Verify in the project\'s own language with its own toolchain and scripts (npm/pnpm/bun test for a Node project, '
             'go test, cargo test, dotnet test, mvn or gradle, pytest, Rscript), not by rewriting the check in another language. '
@@ -1168,18 +1186,24 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
             'the visible result (browser_wait text), field states in the snapshot ([invalid] and its message, [disabled], '
             '[checked]), browser_network only_sent for the data a form really sent, and browser_console level error. Check '
             'mobile and dark mode with browser_resize and look closely with browser_screenshot (region zooms) or browser_inspect.')
-    if not read_only and visual_request(objective) and 'Design verification:' not in messages[0]['content']:
+    if not read_only and not conversation and 'Choosing verification:' not in messages[0]['content']:
         messages[0]['content'] += (
-            '\nDesign verification: this request is judged by what renders. ' + (
-                'Before editing, run preview_app with focus on the element the user means and inspect it and its '
-                'neighbours, so you fix the real cause (a border, shadow, background, margin or wrapper), not the class you '
-                'assumed. After editing, preview again with the same focus and inspect, compare before and after, and confirm '
-                'the specific complaint is gone at desktop and mobile width; for separation or flow requests every cause the preview lists '
-                'under seams must be gone, including a background change. Report the measured change.'
+            '\nChoosing verification:\n'
+            'You decide what this request needs and how to prove it, from what the user asked and the tools you have. '
+            'A backend or API fix, a script, a build failure, git or other terminal work on this computer is proved by running '
+            'it: the project\'s tests (run_tests), the command itself or a small reproduction with run_command. It needs no browser. '
+            'Run the project\'s typecheck, lint or build with run_command when your change could break them. ' + (
+                'When the change alters what a page renders (layout, styling, a component the user sees, a flow they click through), '
+                'a build or test pass does not prove it: use preview_app. For a visual complaint, preview before editing with focus '
+                'on the element the user means and inspect it and its neighbours, so you fix the real cause (a border, shadow, '
+                'background, margin or wrapper); after editing, preview again with the same focus, compare, and confirm the '
+                'complaint is gone at desktop and mobile width (for separation or flow, every cause listed under seams). '
+                'Exercise requested controls with actions and expect_text, or browse_url and the browser_* tools. '
+                'If the preview cannot run, say plainly that the visual result was not checked in a browser.'
                 if 'preview_app' in extra_names else
-                'No browser preview is available this run, so trace the full CSS cascade for the element (its classes, '
-                'parents, siblings and global styles) before editing, and say plainly that the visual result was not checked '
-                'in a browser.'))
+                'No browser preview is available this run: for a visual change, trace the full CSS cascade for the element '
+                '(its classes, parents, siblings and global styles) before editing, and say plainly that the visual result was '
+                'not checked in a browser.'))
     if effort_level == SIMPLE and not resume:
         # In the request, not the system prompt, so the system prompt stays byte-stable for caching.
         if isinstance(objective_message.get("content"), str):
@@ -1216,7 +1240,8 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                                         verify is not None, secure_output.mask(candidate, provided), secure_output.mask(baseline, provided),
                                         preview=current(last_preview),
                                         performance=performance, stability=current(last_stability),
-                                        dast=current(last_dast), resilience=current(last_faults))
+                                        dast=current(last_dast), resilience=current(last_faults),
+                                        changed_tests=sorted(p for p in changed_tests if candidate.get(p) != baseline.get(p)))
 
     def save() -> None:
         if checkpoint is not None:
@@ -1496,16 +1521,14 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
         completion_requested = False
         if not calls:
             missing = ("command_handoff" if shell is not None and not read_only and not explanatory(objective) and command_handoff(response.content)
-                       else "preview" if requested_preview and preview_revision != candidate_revision and not preview_unavailable
                        # Tool calls anywhere in this turn count, including before a pause/resume.
                        else "no_work" if not read_only and not conversation and not any(m.get("tool_calls") for m in messages) and work_request(objective) and not requested_verification else None)
             if missing:
                 if missing in workflow_reminders:
-                    return outcome("blocked", "Requested work remains incomplete: " + {"command_handoff": "the agent handed executable work back to the user", "preview": "current browser verification is missing", "no_work": "the agent performed no workspace work"}[missing])
+                    return outcome("blocked", "Requested work remains incomplete: " + {"command_handoff": "the agent handed executable work back to the user", "no_work": "the agent performed no workspace work"}[missing])
                 workflow_reminders.add(missing)
                 reminder = ("Complete the executable work with your available tools instead of asking the user to run commands. Discover and run the appropriate command yourself; if genuinely blocked, report the observed error."
-                            if missing == "command_handoff" else "The requested UI/design work still needs browser verification. Inspect project scripts, then use preview_app with a dev-server command containing {port}; test relevant controls and expected text. Report an actual blocker if it cannot run."
-                            if missing == "preview" else "The user requested work, but you have not used any workspace tools. Inspect the relevant code, carry out the requested change and verify it. Do not claim the task is done without performing it; explain an observed blocker if you cannot proceed.")
+                            if missing == "command_handoff" else "The user requested work, but you have not used any workspace tools. Inspect the relevant code, carry out the requested change and verify it. Do not claim the task is done without performing it; explain an observed blocker if you cannot proceed.")
                 messages.extend([{"role": "assistant", "content": response.content}, {"role": "user", "content": reminder}])
                 context_bytes = context_size(messages)
                 event("recovery", {"action": "complete_requested_work", "reason": missing})
@@ -1525,7 +1548,18 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                 save()
                 continue
             # A plain reply ends the turn when nothing changed or the change is verified.
-            if (candidate == turn_start and not requested_verification) or verified == candidate or unverified_completion == candidate:
+            if preview_failed_revision == candidate_revision and "preview_failed" not in workflow_reminders:
+                workflow_reminders.add("preview_failed")
+                messages.extend([{"role": "assistant", "content": response.content}, {"role": "user", "content": PREVIEW_FAILED}])
+                context_bytes = context_size(messages)
+                event("recovery", {"action": "complete_requested_work", "reason": "preview_failed"})
+                save()
+                continue
+            if preview_failed_revision == candidate_revision:
+                return outcome("blocked", "The last browser preview of the current files failed")
+            if ((candidate == turn_start and (executed and not check_outstanding or not requested_verification))
+                    or (candidate != turn_start and checked_revision == candidate_revision and tests_failed_revision != candidate_revision)
+                    or verified == candidate or unverified_completion == candidate):
                 answer = response.content
                 if conversation and effort_level == DEEP and answer.strip():
                     known = set(candidate) | (set(workspace.paths()) if workspace is not None else set())
@@ -1767,8 +1801,6 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                                 rewrite = True
                         if rewrite:
                             # A whole-file rewrite of an existing file: the same protections as edit_file.
-                            if is_test_path(args["path"]) and args["path"] in baseline:
-                                raise ValueError("Existing tests are protected in this milestone")
                             content = match_line_endings(candidate[args["path"]], args["content"])
                             if candidate[args["path"]] == content:
                                 raise ValueError(f"Replacement must change content: {args['path']}")
@@ -1790,7 +1822,7 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                                 _snapshot_limits({**candidate, args["path"]: text}, **limits)
                                 adopt(args["path"], text)
                                 candidate[args["path"]] = text
-                            updated = apply_edits(candidate, _replacements(args), protected_paths=set(baseline), limits=limits)
+                            updated = apply_edits(candidate, _replacements(args), protected_paths=set(), limits=limits)
                         leaked = secure_output.new_secrets(candidate.get(args["path"], ""), updated.get(args["path"], ""), provided)
                         if leaked:
                             raise ValueError(secure_output.refusal(args["path"], leaked))
@@ -1806,6 +1838,9 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                         unverified_completion = None
                         verified_kind = None
                         result = {"rewritten" if rewrite else "created" if call.name == "create_file" else "edited": args["path"], "verification_invalidated": True}
+                        if args["path"] in baseline and is_test_path(args["path"]):
+                            changed_tests.add(args["path"])
+                            result["note"] = TEST_CHANGED
                         if CHECK_CONFIG.search(args["path"]) and args["path"] in baseline:
                             # Turning a check off is not a fix; say so at the moment it happens.
                             result["warning"] = (f"{args['path']} configures the project's checks. Do not relax rules, severities, ignores or test "
@@ -1830,9 +1865,9 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                     generated = result.pop("changed", None)
                     if isinstance(generated, dict):
                         # Files the dev server rewrote (generated route trees and the like) are
-                        # part of this change, as with a command; original tests stay protected.
+                        # part of this change, as with a command.
                         kept = {path: text for path, text in generated.items() if isinstance(path, str) and isinstance(text, str)
-                                and not (path in baseline and is_test_path(path)) and path in candidate}
+                                and path in candidate}
                         if kept:
                             candidate = {**candidate, **kept}
                             candidate_revision += 1
@@ -1857,6 +1892,9 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                     behavior_checked = not requested_interaction or (result.get("interactions_checked", 0) > 0 and result.get("expected_text_checked") is True) \
                         or app_check == {"revision": candidate_revision, "acted": True, "confirmed": True}
                     visual_revision = candidate_revision if not failed else None
+                    # A page that rendered with problems is evidence against the change; a server that never
+                    # started is an environment limit, handled by preview_unavailable.
+                    preview_failed_revision = candidate_revision if failed and (result.get("views") or result.get("issues")) else None
                     preview_revision = candidate_revision if not failed and behavior_checked else None
                     if not failed:
                         recovery_checked_candidate = None
@@ -1935,9 +1973,7 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                                 approved = False
                             if approved is not True:
                                 raise ValueError(f"Creating {path} needs workspace-policy approval for new files")
-                    protected = [p for p in merged if p in baseline and is_test_path(p) and merged[p] != baseline[p] and snapshot.get(p) != merged[p]]
-                    if protected:
-                        raise ValueError("Writers cannot change existing tests: " + ", ".join(protected[:5]))
+                    changed_tests.update(p for p in merged if p in baseline and is_test_path(p) and snapshot.get(p) != merged[p])
                     _snapshot_limits(merged, **limits)
                     changed_paths = sorted(p for p in merged if snapshot.get(p) != merged[p])
                     if changed_paths:
@@ -2080,8 +2116,7 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                             if not isinstance(path, str) or not isinstance(text, str):
                                 continue
                             if path in baseline and is_test_path(path):
-                                rejected.append(path)  # original tests stay protected
-                                continue
+                                changed_tests.add(path)  # a snapshot update, say; shown in the release gate
                             if path not in candidate:
                                 try:
                                     allowed = creation_policy(path) if creation_policy is not None else False
@@ -2157,8 +2192,9 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                         # Reuse evidence only until an edit or shell command invalidates it.
                         # Continue through the common hooks, transcript and loop guards.
                     else:
-                        if failed_candidate == candidate:
-                            raise ValueError("Tests already failed on this unchanged candidate; make a targeted repair before rerunning")
+                        if failed_candidate == candidate and not ran_since_failure:
+                            raise ValueError("Tests already failed on these unchanged files and nothing has run since; repair the "
+                                             "code, or fix the environment with run_command, before rerunning")
                         verified = None
                         unverified_completion = None
                         verified_kind = None
@@ -2208,7 +2244,7 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                             if requested_verification and shell is not None and test["status"] == "not_run" and test.get("reason") == "missing_check_tool":
                                 failed = True
                                 result["note"] = "Required project tools are missing. Inspect the manifest and use run_command to install/restore the declared dependencies yourself, then call run_tests again. Do not hand these commands back to the user. Report the observed blocker if setup cannot succeed."
-                            elif allow_unverified_checks and (not requested_verification or requested_preview and (preview_revision == candidate_revision or preview_unavailable)) and test["status"] == "not_run" and test.get("reason") in {"no_automated_checks", "missing_check_tool"}:
+                            elif allow_unverified_checks and (not requested_verification or preview_revision == candidate_revision or preview_unavailable) and test["status"] == "not_run" and test.get("reason") in {"no_automated_checks", "missing_check_tool"}:
                                 unverified_completion = snapshot
                                 verified_kind = "unavailable"
                                 needs_repair = False
@@ -2246,12 +2282,15 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                 else:  # finish; name validated above
                     if shell is not None and not explanatory(objective) and command_handoff(response.content):
                         raise ValueError("Do not finish by handing executable work to the user. Run the relevant commands with available tools and verify their results first.")
-                    if requested_preview and preview_revision != candidate_revision and not preview_unavailable:
-                        raise ValueError("Run preview_app successfully on the current UI, including relevant interactions, before finish")
-                    if candidate == baseline and candidate == turn_start and not requested_verification:
+                    unchanged = candidate == baseline and candidate == turn_start
+                    if unchanged and not executed and not requested_verification:
                         raise ValueError("Completion requires net candidate changes")
-                    if verified != candidate and unverified_completion != candidate:
-                        raise ValueError("Run tests successfully on the current candidate before finish")
+                    if preview_failed_revision == candidate_revision:
+                        raise ValueError(PREVIEW_FAILED)
+                    checked = (unchanged and executed and not check_outstanding) or (not unchanged and checked_revision == candidate_revision
+                                                                                   and tests_failed_revision != candidate_revision)
+                    if not checked and verified != candidate and unverified_completion != candidate:
+                        raise ValueError(UNCHECKED if not unchanged else "Run tests successfully on the current candidate before finish")
                     security_gate = next(g for g in gate()["gates"] if g["gate"] == "security")
                     if security_gate["status"] == "FAIL":
                         raise ValueError("The release gate rejects this change: " + security_gate["detail"] + ". Call security_scan, "
@@ -2324,6 +2363,16 @@ def run_agent(original: dict[str, str], objective: str, model: AgentModel,
                 checklist, checklist_quiet, checklist_nudged, batch_tracked = result["tasks"], 0, False, True
             elif not failed and call.name not in NOT_STEP_WORK:
                 batch_work = True
+            if call.name in EXECUTION_TOOLS and (not failed or isinstance(result.get("exit_code"), int)):
+                executed = True  # a command that ran and exited non-zero still ran
+                checked_revision = candidate_revision
+                ran_since_failure = True
+            if call.name == "run_tests":
+                check_outstanding = verified != candidate and unverified_completion != candidate
+                if not check_outstanding:
+                    checked_revision = candidate_revision
+                elif "cached" not in result and "error" not in result:
+                    checked_revision, tests_failed_revision, ran_since_failure = None, candidate_revision, False
             if not failed and call.name in {"edit_file", "create_file"} and isinstance(call.arguments.get("path"), str):
                 batch_edits.add(call.arguments["path"])
                 batch_scan.add(call.arguments["path"])

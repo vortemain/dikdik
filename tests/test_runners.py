@@ -19,7 +19,7 @@ class DetectionTests(unittest.TestCase):
 
 
 class AgentShellTests(unittest.TestCase):
-    def test_run_command_keeps_allowed_changes_and_protects_original_tests(self):
+    def test_run_command_keeps_allowed_changes_and_flags_changed_tests(self):
         original = {"app.py": "value = 1\n", "tests/test_app.py": "assert True\n"}
 
         def shell(files, command, timeout):
@@ -48,8 +48,9 @@ class AgentShellTests(unittest.TestCase):
         self.assertEqual(result.state, "completed", result.error)
         self.assertEqual(result.files["app.py"], "value = 2\n")
         self.assertEqual(result.files["new.py"], "x = 1\n")
-        self.assertEqual(result.files["tests/test_app.py"], "assert True\n")
+        self.assertEqual(result.files["tests/test_app.py"], "assert False\n")
         self.assertNotIn("blocked.py", result.files)
         observation = next(d["observation"] for k, d in events if k == "tool" and d["phase"] == "end" and d["name"] == "run_command")
-        self.assertEqual(observation["changed_files"], ["app.py", "new.py"])
-        self.assertEqual(observation["rejected_changes"], ["blocked.py", "tests/test_app.py"])
+        self.assertEqual(observation["changed_files"], ["app.py", "new.py", "tests/test_app.py"])
+        self.assertEqual(observation["rejected_changes"], ["blocked.py"])
+        self.assertIn("tests/test_app.py", next(g for g in result.release_gate["gates"] if g["gate"] == "changed_tests")["detail"])
