@@ -218,41 +218,132 @@ class PublicProxy(socketserver.ThreadingTCPServer):
 
 
 class _Text(html.parser.HTMLParser):
+    """Visible text as lines. With ``main``, also notes what is page furniture (navigation,
+    headers, footers, sidebars, cookie and consent banners, buttons) and which lines are
+    links, so ``page_text`` can keep the article a reader came for."""
     SKIP = {"script", "style", "noscript", "template", "svg"}
+    BLOCKS = {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6", "tr", "td", "th", "section", "article", "main",
+              "header", "footer", "nav", "aside", "ul", "ol", "table", "blockquote", "pre", "dd", "dt", "figcaption", "form"}
+    FURNITURE = {"nav", "footer", "aside", "button", "select", "dialog", "menu"}
+    ROLES = {"navigation", "banner", "contentinfo", "complementary", "search", "dialog", "alertdialog", "menu", "menubar"}
+    WORDS = {"nav", "navbar", "navigation", "menu", "menubar", "footer", "sidebar", "breadcrumb", "breadcrumbs", "cookie",
+             "cookies", "consent", "gdpr", "newsletter", "subscribe", "social", "share", "sharing", "advert", "advertisement",
+             "ads", "popup", "modal", "skip"}
+    VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
 
-    def __init__(self):
+    def __init__(self, main=False):
         super().__init__(convert_charrefs=True)
         self.parts, self.title, self._skip, self._in_title = [], "", 0, False
+        self.main = main
+        self.lines = [[[], 0, False]]   # [text pieces, link characters, inside main/article]
+        self._open: list[tuple[str, str]] = []  # open elements: (tag, "furniture" | "content" | "link" | "")
+        self._kinds = {"furniture": 0, "content": 0, "link": 0, "": 0}
+
+    def _block(self):
+        if self.lines[-1][0]:
+            self.lines.append([[], 0, False])
+
+    def _kind(self, tag, attrs):
+        found = dict(attrs)
+        if tag == "a":
+            return "link"
+        if tag in {"main", "article"} or found.get("role") == "main":
+            return "content"
+        if tag in {"html", "body"}:
+            return ""
+        if tag in self.FURNITURE or (tag == "header" and not self._kinds["content"]):
+            return "furniture"
+        if "hidden" in found or found.get("aria-hidden") == "true" or found.get("role") in self.ROLES:
+            return "furniture"
+        names = f"{found.get('id') or ''} {found.get('class') or ''}".lower()
+        return "furniture" if any(word in self.WORDS for word in names.replace("-", " ").replace("_", " ").split()) else ""
 
     def handle_starttag(self, tag, attrs):
         if tag in self.SKIP:
             self._skip += 1
         elif tag == "title":
             self._in_title = True
-        elif tag in {"p", "div", "br", "li", "h1", "h2", "h3", "h4", "tr", "section", "article"}:
-            self.parts.append("\n")
+        else:
+            if tag in self.BLOCKS:
+                self.parts.append("\n")
+                if self.main:
+                    self._block()
+            if self.main and tag not in self.VOID:
+                kind = self._kind(tag, attrs)
+                self._open.append((tag, kind))
+                self._kinds[kind] += 1
 
     def handle_endtag(self, tag):
         if tag in self.SKIP and self._skip:
             self._skip -= 1
         elif tag == "title":
             self._in_title = False
+        elif self.main:
+            if tag in self.BLOCKS:
+                self._block()
+            for index in range(len(self._open) - 1, -1, -1):  # close back to the matching element
+                if self._open[index][0] == tag:
+                    for _, kind in self._open[index:]:
+                        self._kinds[kind] -= 1
+                    del self._open[index:]
+                    break
 
     def handle_data(self, data):
         if self._in_title:
             self.title += data
         elif not self._skip:
             self.parts.append(data)
+            if self.main and not self._kinds["furniture"]:
+                line = self.lines[-1]
+                line[0].append(data)
+                line[1] += len(data.strip()) if self._kinds["link"] else 0
+                line[2] = line[2] or bool(self._kinds["content"])
 
 
-def page_text(markup: str) -> tuple[str, str]:
-    parser = _Text()
+MAIN_MINIMUM = 200   # characters of main/article text worth preferring to the whole page
+LINK_RUN = 3         # consecutive short, all-link lines that make a menu or link list
+
+
+def _reader_lines(parser: _Text) -> list[str]:
+    lines = []
+    for pieces, links, inside in parser.lines:
+        text = " ".join("".join(pieces).split())
+        if text:
+            lines.append((text, len(text) <= 80 and links >= 0.8 * len(text.replace(" ", "")), inside))
+    content = [line for line in lines if line[2]]
+    if sum(len(text) for text, _, _ in content) >= MAIN_MINIMUM:
+        lines = content
+    kept, run, seen = [], [], set()
+    for text, linked, _ in lines + [("", False, False)]:
+        if linked:
+            run.append(text)
+            continue
+        if len(run) < LINK_RUN:
+            kept += [item for item in run if item not in seen]
+            seen.update(run)
+        run = []
+        if text:
+            kept.append(text)
+    return kept
+
+
+def page_text(markup: str, limit: int = TEXT_LIMIT, main: bool = False) -> tuple[str, str]:
+    """Title and visible text. ``main`` keeps what a reader came for (main or article content
+    when there is enough of it, without menus, footers, banners or link lists): web pages for
+    the model. Without it every visible line stays, as previews of the user's own app need."""
+    parser = _Text(main)
     try:
         parser.feed(markup)
     except Exception:  # malformed page markup: keep the text parsed so far
         pass
+    title = " ".join(parser.title.split())[:300]
     lines = [" ".join(line.split()) for line in "".join(parser.parts).splitlines()]
-    return " ".join(parser.title.split())[:300], "\n".join(line for line in lines if line)[:TEXT_LIMIT]
+    text = "\n".join(line for line in lines if line)
+    if main:
+        reader = "\n".join(_reader_lines(parser))
+        if len(reader) >= min(MAIN_MINIMUM, len(text) // 10):  # an unclosed menu can hide the whole page
+            return title, reader[:limit]
+    return title, text[:limit]
 
 
 def _run(argv: list[str], cancel, timeout: float) -> subprocess.CompletedProcess | None:

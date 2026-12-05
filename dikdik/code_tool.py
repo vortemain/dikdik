@@ -455,8 +455,8 @@ def statistics(path, analysis, **arguments):
     return call("statistics", path=path, analysis=analysis, **arguments)
 
 
-def web_fetch(url):
-    return call("web_fetch", url=url)
+def web_fetch(url, **arguments):
+    return call("web_fetch", url=url, **{"max_chars": 20000, **arguments})
 
 
 def web_search(query, **arguments):

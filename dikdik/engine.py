@@ -2282,7 +2282,7 @@ class Engine:
                 options = {"observe": "snapshot", **({"color_scheme": arguments["color_scheme"]} if arguments.get("color_scheme") else {})}
                 return self.browser.visit(task, arguments.get("url"), request, cancel, options)
             if name == "web_fetch" and browsing:
-                return self.browser.fetch(task, arguments.get("url"))
+                return self.browser.fetch(task, arguments.get("url"), arguments.get("offset"), arguments.get("max_chars"))
             if name.startswith("browser_") and browsing:
                 return self.browser.agent_action(task, name, arguments, cancel)
             if session:
@@ -2780,7 +2780,7 @@ class Engine:
             if name == "web_search" and researching:
                 return research.search(self.models.secrets, arguments)
             if name == "web_fetch":
-                return self.browser.fetch(task, arguments.get("url"))
+                return self.browser.fetch(task, arguments.get("url"), arguments.get("offset"), arguments.get("max_chars"))
             if name == "literature_search":
                 return scholarly.search(arguments)
             raise ValueError("Tool unavailable")

@@ -73,7 +73,16 @@ without per-tool prompts; explicit permission rules and the browser switch still
 ## Public browsing
 
 `web_fetch` returns real text, HTML or JSON through a bounded, credential-free
-public GET with validated redirects. `browse_url` loads the rendered page and
+public GET with validated redirects. An HTML page becomes its main content as
+text (main or article content when there is enough of it; navigation, headers,
+footers, sidebars, cookie and consent banners, buttons and runs of short links
+are dropped). The model gets 8,000 characters at a time (JSON: 20,000; scripts
+using `dikdik_tools.web_fetch`: 20,000) with `truncated`, `total_chars` and
+`next_offset`; it calls again with `offset` (and optionally `max_chars`, up to
+20,000) to read on, and a task's continuation reads the page fetched for it in
+the last ten minutes instead of downloading it again. Six model turns after a
+page was read, the agent keeps only its opening and URL in later calls; the
+model can fetch it again. `browse_url` loads the rendered page and
 returns text, a screenshot and CSS selectors for visible controls.
 `browser_click`, `browser_fill`, `browser_select`, `browser_press`,
 `browser_scroll` and `browser_screenshot` operate on the retained page. Input
